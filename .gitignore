@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Spark & Hadoop local artifacts
+metastore_db/
+derby.log
+spark-warehouse/
+checkpoints/
+output/
+
+# Raw downloaded datasets (too large for Git)
+data/raw/*
+!data/raw/.gitkeep
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
