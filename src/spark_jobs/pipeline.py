@@ -16,6 +16,7 @@ import argparse
 import os
 from pathlib import Path
 
+from src.common.rules import DEFAULT_ZSCORE_THRESHOLD
 from src.common.schemas import (
     INDEX_ANOMALY_ALERTS,
     INDEX_DISTRICT_WINDOWS,
@@ -175,7 +176,12 @@ def parse_args() -> tuple[PipelineConfig, str]:
     parser.add_argument("--window-duration", default="5 minutes")
     parser.add_argument("--slide-duration", default="5 minutes")
     parser.add_argument("--watermark-delay", default="2 minutes")
-    parser.add_argument("--zscore-threshold", type=float, default=3.0)
+    parser.add_argument(
+        "--zscore-threshold",
+        type=float,
+        default=float(os.getenv("ZSCORE_THRESHOLD", str(DEFAULT_ZSCORE_THRESHOLD))),
+        help="z-score for consumption spike/drop alerts (default from src/common/rules.py, env ZSCORE_THRESHOLD).",
+    )
     parser.add_argument("--anomaly-mode", choices=["rolling", "profile"], default="rolling")
     parser.add_argument(
         "--interval-seconds",

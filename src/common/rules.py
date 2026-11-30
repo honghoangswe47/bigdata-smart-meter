@@ -35,13 +35,17 @@ DEFAULT_SLIDE_DURATION: str = "5 minutes"
 # IEC 60038 standard operating band: 230V +/- 10% (207V - 253V)
 VOLTAGE_LOW_ANOMALY: float = 207.0
 VOLTAGE_HIGH_ANOMALY: float = 253.0
-DEFAULT_ZSCORE_THRESHOLD: float = 3.0
+# Tuned on simulator data (30/11/2026): with lookback 12, min 8 samples, floor 0.5 and
+# z 3.0, the noise in a 12-reading std estimate alone flagged about 0.65 % of normal
+# readings as spikes and another 0.65 % as drops. Lookback 30, min 12, floor 0.8 and
+# z 3.5 bring both to about 0.07 %; injected spikes (mean + 5-7 sigma) are still caught.
+DEFAULT_ZSCORE_THRESHOLD: float = 3.5
 HIGH_SEVERITY_ZSCORE: float = 5.0
-DEFAULT_ROLLING_LOOKBACK: int = 12
-DEFAULT_MIN_ROLLING_SAMPLES: int = 8
+DEFAULT_ROLLING_LOOKBACK: int = 30
+DEFAULT_MIN_ROLLING_SAMPLES: int = 12
 # Rolling std is floored at this fraction of the (interval-scaled) profile std, so a
-# short, unusually calm history cannot turn normal noise into a 3-sigma alert.
-ROLLING_STD_FLOOR_FACTOR: float = 0.5
+# short, unusually calm history cannot turn normal noise into an alert.
+ROLLING_STD_FLOOR_FACTOR: float = 0.8
 MIN_STD_EPSILON: float = 1e-4
 # Zero-drop thresholds are stated per hour and scaled by the reading interval (contract C1).
 ZERO_DROP_KWH_THRESHOLD: float = 0.005

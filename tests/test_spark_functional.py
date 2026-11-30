@@ -193,6 +193,50 @@ class TestSparkFunctional(unittest.TestCase):
         profile_alerts = detect_anomalies_streaming(df, profile_baseline_df=profiles_df).collect()
         self.assertTrue(any(r["meter_id"] == "MTR-00001" and r["anomaly_type"] == "consumption_spike" for r in profile_alerts))
 
+    def test_rolling_detector_rebaselines_after_level_shift(self) -> None:
+        """An alerted reading enters the history clipped, so a meter whose real usage
+        triples re-baselines after a few readings, and one spike leaves no trail of alerts."""
+        import random
+
+        from src.common.schemas import build_profile_baseline_rows, get_profile_baseline_schema
+        from src.profiles.derive_profiles import build_default_profiles
+        from src.spark_jobs.anomaly_detection import StatefulRollingAnomalyDetector
+
+        rows = build_profile_baseline_rows(build_default_profiles())
+        profiles_df = self.spark.createDataFrame(rows, schema=get_profile_baseline_schema())
+        base = next(r for r in rows if r["customer_type"] == "residential" and r["hour_of_day"] == 19)
+        mean, std = base["profile_expected_kwh"], base["profile_expected_std"]
+        rng = random.Random(5)
+        t0 = datetime(2026, 11, 20, 19, 0, 0)  # naive, like the rows Spark returns
+        cols = ["meter_id", "event_time", "kwh", "voltage", "district", "customer_type", "contract_capacity_kw", "hour_of_day"]
+
+        def run(levels):
+            alerts = []
+            det = StatefulRollingAnomalyDetector(
+                profiles_df, sink_fn=lambda df, _bid: alerts.extend(df.collect())
+            )
+            # Three readings per micro-batch, like a 1 s interval with a few-second trigger.
+            for b in range(0, len(levels), 3):
+                batch = [
+                    ("MTR-1", t0 + timedelta(seconds=10 * i), max(0.1 * mean, rng.gauss(lvl, std * 0.5)),
+                     238.0, "D1", "residential", 50.0, 19)
+                    for i, lvl in enumerate(levels[b:b + 3], start=b)
+                ]
+                det.process_batch(self.spark.createDataFrame(batch, cols), b)
+            return [(int((a["event_time"] - t0).total_seconds() // 10), a["anomaly_type"]) for a in alerts]
+
+        shifted = run([mean] * 15 + [mean + 6 * std] * 15)
+        after_shift = [i for i, t in shifted if i >= 15 and t == "consumption_spike"]
+        self.assertGreaterEqual(len(after_shift), 1)  # the jump itself is reported
+        self.assertLessEqual(len(after_shift), 6)  # ...but the meter re-baselines
+        self.assertNotIn(29, after_shift)
+
+        levels = [mean] * 30
+        levels[15] = mean + 8 * std
+        spiked = run(levels)
+        self.assertEqual([i for i, t in spiked if t == "consumption_spike"], [15])
+        self.assertFalse([i for i, t in spiked if t == "consumption_drop"])
+
     def test_end_to_end_structured_streaming_file_to_parquet(self) -> None:
         import random
 
@@ -275,8 +319,17 @@ class TestSparkFunctional(unittest.TestCase):
         generate_meter_metadata(meta_path, num_meters=cfg_overrides.pop("num_meta", 200), seed=42)
         in_dir = tmp_path / "in"
         in_dir.mkdir()
+        import os
+        import time
+
+        base_mtime = time.time() - len(batches) - 10
         for idx, lines in enumerate(batches):
-            (in_dir / f"batch_{idx:03d}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            path = in_dir / f"batch_{idx:03d}.jsonl"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            # The file source orders files by modification time (ms). Files written in the
+            # same millisecond come out in any order, a later batch can move the watermark
+            # first, and earlier readings are then dropped as late. One second apart fixes it.
+            os.utime(path, (base_mtime + idx, base_mtime + idx))
         anomaly_mode = cfg_overrides.pop("anomaly_mode", "rolling")
         cfg = PipelineConfig(
             master="local[2]",
@@ -330,6 +383,11 @@ class TestSparkFunctional(unittest.TestCase):
                 [self._reading("MTR-00001", "2026-11-20T19:00:00Z", 1.0), self._reading("MTR-00001", "2026-11-20T19:02:00Z", 2.0)],
                 # Advances the watermark to 19:08 - 2 min = 19:06, closing [19:00, 19:05)
                 [self._reading("MTR-00001", "2026-11-20T19:08:00Z", 4.0)],
+                # Since Spark 3.4 a stateful operator drops late rows with the PREVIOUS batch's
+                # watermark and evicts with the current one, so a late row in the batch right
+                # after the jump would still land in the window being closed. One more batch
+                # makes the drop watermark 19:06 as well.
+                [self._reading("MTR-00001", "2026-11-20T19:09:00Z", 1.0)],
                 # 19:03 is behind the watermark: must be dropped, not added to [19:00, 19:05)
                 [self._reading("MTR-00001", "2026-11-20T19:03:00Z", 100.0), self._reading("MTR-00001", "2026-11-20T19:20:00Z", 1.0)],
             ]

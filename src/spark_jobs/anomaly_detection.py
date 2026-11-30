@@ -364,20 +364,38 @@ class StatefulRollingAnomalyDetector:
         alerts_df = alerts_df.localCheckpoint(eager=True)
         self.sink_fn(alerts_df, batch_id)
 
-        # Readings that raised a kWh alert are left out of the history, so an injected
-        # spike or zero drop does not distort the baseline of the next readings.
+        # A reading that raised a kWh alert goes into the history clipped to the edge of its
+        # band (expected +/- z x std), not dropped. One injected spike then moves the baseline
+        # by at most z sigma / lookback, while a real level shift (new appliance, tenant)
+        # still pulls the mean and std towards the new level, so the meter re-baselines
+        # after a few readings instead of alerting on every reading from then on.
         flagged = (
             alerts_df.filter(F.col("anomaly_type").isin(*sorted(KWH_ALERT_TYPES)))
-            .select("meter_id", "event_time")
-            .distinct()
+            .groupBy("meter_id", "event_time")
+            .agg(
+                F.first("expected_kwh", ignorenulls=True).alias("_clip_mean"),
+                F.first("expected_std", ignorenulls=True).alias("_clip_std"),
+                F.lit(True).alias("_flagged"),
+            )
         )
+        band = F.lit(float(self.z_threshold)) * F.col("_clip_std")
+        clipped_kwh = F.greatest(
+            F.least(F.col("kwh"), F.col("_clip_mean") + band),
+            F.col("_clip_mean") - band,
+            F.lit(0.0),
+        )
+        has_band = F.col("_clip_mean").isNotNull() & F.col("_clip_std").isNotNull()
 
         # Keep only the latest `rolling_lookback` readings per meter to bound memory
         rank_win = Window.partitionBy("meter_id").orderBy(F.col("event_time").desc())
         keep_cols = [c for c in batch_df.columns if c != "_is_current_batch"]
         new_history = (
             combined.select(*keep_cols)
-            .join(flagged, on=["meter_id", "event_time"], how="left_anti")
+            .join(flagged, on=["meter_id", "event_time"], how="left")
+            # No baseline to clip to (threshold-only alert): leave the reading out, as before.
+            .filter(F.col("_flagged").isNull() | has_band)
+            .withColumn("kwh", F.when(F.col("_flagged").isNotNull(), clipped_kwh).otherwise(F.col("kwh")))
+            .drop("_clip_mean", "_clip_std", "_flagged")
             .withColumn("_rn", F.row_number().over(rank_win))
             .filter(F.col("_rn") <= F.lit(self.rolling_lookback))
             .drop("_rn")
