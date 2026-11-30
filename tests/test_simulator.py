@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from src.ingestion.simulator import (
@@ -13,6 +13,7 @@ from src.ingestion.simulator import (
     Meter,
     ReadingGenerator,
     RunConfig,
+    STANDBY_FRACTION,
     SimClock,
     TokenBucket,
     load_meters,
@@ -94,7 +95,10 @@ class TestFaultInjection(unittest.TestCase):
         self.assertAlmostEqual(kinds["invalid"] / n, 0.02, delta=0.006)
         anomalies = sum(kinds[k] for k in ("spike", "zero_drop", "voltage_sag", "voltage_swell"))
         self.assertAlmostEqual(anomalies / n, 0.04, delta=0.008)
-        self.assertEqual(len(messages), n - kinds["missing_reading"])
+        self.assertAlmostEqual(kinds["late"] / n, 0.03, delta=0.008)
+        # Late readings are held back, not lost: they come out of drain_held (or a later tick).
+        self.assertEqual(len(messages), n - kinds["missing_reading"] - kinds["late"])
+        self.assertEqual(len(gen.drain_held()), kinds["late"])
 
     def test_injected_values_match_their_kind(self) -> None:
         gen = ReadingGenerator(PROFILES, interval_s=60, rates=FaultRates(anomaly=1.0, missing=0, invalid=0, late=0), seed=5)
@@ -109,13 +113,41 @@ class TestFaultInjection(unittest.TestCase):
             elif gt.kind == "voltage_swell":
                 self.assertGreater(payload["voltage"], 253.0)
 
-    def test_late_readings_are_5_to_10_minutes_old(self) -> None:
-        gen = ReadingGenerator(PROFILES, interval_s=10, rates=FaultRates(0, 0, 0, late=1.0), seed=2)
+    def test_late_readings_keep_their_timestamp_and_arrive_5_to_10_minutes_later(self) -> None:
+        gen = ReadingGenerator(PROFILES, interval_s=60, rates=FaultRates(0, 0, 0, late=1.0), seed=2)
         messages, truth = gen.tick(METERS, T0)
-        for msg in messages:
-            ts = datetime.fromisoformat(json.loads(msg.value)["timestamp"].replace("Z", "+00:00"))
-            self.assertTrue(300 <= (T0 - ts).total_seconds() <= 600)
-        self.assertEqual({t.kind for t in truth}, {"late"})
+        self.assertEqual(messages, [])  # every reading of this interval is held back
+        self.assertEqual({(t.kind, t.event_time) for t in truth}, {("late", "2026-12-01T19:00:00.000Z")})
+        released_at: dict[str, int] = {}
+        for minute in range(1, 11):
+            gen.rates = NO_FAULTS
+            msgs, _ = gen.tick(METERS, T0 + timedelta(minutes=minute))
+            for m in msgs:
+                payload = json.loads(m.value)
+                if payload["timestamp"] == "2026-12-01T19:00:00.000Z":  # true event time is kept
+                    released_at[m.key] = minute
+        self.assertEqual(len(released_at), len(METERS))  # each released exactly once, none lost
+        self.assertTrue(all(5 <= minute <= 10 for minute in released_at.values()))
+        self.assertEqual(gen.drain_held(), [])
+
+    def test_late_readings_still_held_are_sent_when_the_run_stops(self) -> None:
+        fake = FakeProducer()
+        cfg = RunConfig(topic="meter-readings", bootstrap="unused", interval_s=10, time_scale=1000.0,
+                        duration_s=0, ticks=2, rates=FaultRates(0, 0, 0, late=0.5), seed=4, start=T0, truth_path=None)
+        counts = run_worker(METERS[:50], PROFILES, cfg, worker_id=0, producer=fake)
+        self.assertEqual(counts["sent"], 100)  # 2 ticks x 50 meters, late ones included
+        self.assertGreater(counts["late"], 0)
+        self.assertEqual(len({(k, json.loads(v)["timestamp"]) for _, k, v in fake.sent}), 100)  # no _id collisions
+
+    def test_normal_readings_never_hit_zero(self) -> None:
+        """Only an injected zero_drop may read 0; normal noise stays above the standby floor."""
+        meters = [Meter("MTR-X", "D1", "residential")] * 20000
+        gen = ReadingGenerator(PROFILES, interval_s=10, rates=NO_FAULTS, seed=3)
+        for hour in (3, 19):
+            mean, _ = gen.expected_kwh("residential", hour)
+            msgs, _ = gen.tick(meters, T0.replace(hour=hour))
+            values = [json.loads(m.value)["kWh"] for m in msgs]
+            self.assertGreaterEqual(min(values), round(STANDBY_FRACTION * mean, 6))
 
     def test_same_seed_same_stream(self) -> None:
         a = ReadingGenerator(PROFILES, 10, FaultRates(), seed=9).tick(METERS, T0)[0]

@@ -14,7 +14,14 @@ Injected faults (each recorded in a ground-truth CSV, so precision/recall can be
   anomalies   spike, zero_drop, voltage_sag, voltage_swell
   missing     reading skipped
   invalid     malformed_json, negative_kwh, missing_meter, bad_voltage, bad_ts
-  late        event_time delayed by 5-10 minutes
+  late        sent 5-10 minutes after its event_time (the timestamp stays true)
+
+Normal kWh is a normal draw around the profile mean, resampled when it falls below a
+standby floor (STANDBY_FRACTION x mean): a real meter never reads exactly 0 unless the
+supply is cut, so a zero only ever comes from an injected zero_drop. A symmetric
+distribution is used on purpose: a lognormal with the profile's spread (CV 0.4 for
+residential) puts about 1.2 % of normal readings above +3 sigma, which the z-score
+detector would report as spikes.
 
 Run:
   docker compose run --rm tools python -m src.ingestion.simulator --num-meters 1000 --interval-seconds 1 --duration 300
@@ -38,6 +45,7 @@ from typing import Any, Callable, Iterable
 
 ANOMALY_KINDS = ("spike", "zero_drop", "voltage_sag", "voltage_swell")
 INVALID_KINDS = ("malformed_json", "negative_kwh", "missing_meter", "bad_voltage", "bad_ts")
+STANDBY_FRACTION = 0.1  # normal readings never fall below 10 % of the hourly mean (fridge, standby)
 
 
 # ── Data loading ────────────────────────────────────────────────────────────
@@ -121,6 +129,8 @@ class ReadingGenerator:
         self.v_mean = float(volt.get("mean", 230.0))
         self.v_std = float(volt.get("std", 3.0))
         self.customer_profiles = self.profiles["customer_profiles"]
+        # Late readings waiting to be sent: (release event_time, message), in injection order.
+        self._held: list[tuple[datetime, Message]] = []
 
     @staticmethod
     def iso(ts: datetime) -> str:
@@ -129,6 +139,20 @@ class ReadingGenerator:
     def expected_kwh(self, customer_type: str, hour: int) -> tuple[float, float]:
         prof = self.customer_profiles.get(customer_type) or self.customer_profiles["residential"]
         return float(prof["hourly_kwh_mean"][hour]) * self.scale, float(prof["hourly_kwh_std"][hour]) * self.scale
+
+    def normal_kwh(self, mean: float, std: float) -> float:
+        """Normal draw around `mean`, resampled below the standby floor (never 0)."""
+        floor = STANDBY_FRACTION * mean
+        for _ in range(10):
+            value = self.rng.gauss(mean, std)
+            if value >= floor:
+                return value
+        return floor
+
+    def drain_held(self) -> list[Message]:
+        """Late readings not yet released; sent when a run stops so none is lost."""
+        held, self._held = [msg for _, msg in self._held], []
+        return held
 
     def _invalid_payload(self, meter: Meter, kind: str, ts: str, kwh: float, voltage: float) -> str:
         base = {"meter_id": meter.meter_id, "timestamp": ts, "kWh": round(kwh, 6),
@@ -146,16 +170,21 @@ class ReadingGenerator:
         return json.dumps(base)
 
     def tick(self, meters: Iterable[Meter], event_time: datetime) -> tuple[list[Message], list[GroundTruth]]:
-        """One interval: at most one message per meter, plus the faults injected into it."""
+        """One interval: at most one message per meter, plus the faults injected into it.
+
+        Messages start with the late readings of earlier intervals that are now due.
+        A late reading of this interval is held back instead of being returned.
+        """
         rng, rates = self.rng, self.rates
         hour = event_time.astimezone(timezone.utc).hour  # hour_of_day is UTC on both sides (C1)
         tick_iso = self.iso(event_time)
-        messages: list[Message] = []
+        messages: list[Message] = [msg for due, msg in self._held if due <= event_time]
+        self._held = [(due, msg) for due, msg in self._held if due > event_time]
         truth: list[GroundTruth] = []
 
         for meter in meters:
             mean, std = self.expected_kwh(meter.customer_type, hour)
-            kwh = max(0.0, rng.gauss(mean, std))
+            kwh = self.normal_kwh(mean, std)
             voltage = rng.gauss(self.v_mean, self.v_std)
             roll = rng.random()
 
@@ -179,19 +208,20 @@ class ReadingGenerator:
                     voltage = rng.uniform(258.0, 275.0)
                 truth.append(GroundTruth(meter.meter_id, tick_iso, kind))
 
-            ts = event_time
-            if rng.random() < rates.late:
-                ts = event_time - timedelta(minutes=rng.randint(5, 10))
-                truth.append(GroundTruth(meter.meter_id, self.iso(ts), "late"))
-
             payload = {
                 "meter_id": meter.meter_id,
-                "timestamp": self.iso(ts),
+                "timestamp": tick_iso,  # always the true event time, also for late readings
                 "kWh": round(kwh, 6),
                 "voltage": round(voltage, 2),
                 "district": meter.district,
             }
-            messages.append(Message(meter.meter_id, json.dumps(payload)))
+            msg = Message(meter.meter_id, json.dumps(payload))
+            if rng.random() < rates.late:
+                release = event_time + timedelta(minutes=rng.randint(5, 10))
+                self._held.append((release, msg))
+                truth.append(GroundTruth(meter.meter_id, tick_iso, "late"))
+            else:
+                messages.append(msg)
         return messages, truth
 
 
@@ -320,31 +350,36 @@ def run_worker(meters: list[Meter], profiles: dict[str, Any], cfg: RunConfig, wo
             if delay > 0:
                 time.sleep(delay)
             messages, truth = gen.tick(meters, clock.tick_time(tick, cfg.interval_s))
-            for i in range(0, len(messages), 100):
-                chunk = messages[i:i + 100]
-                bucket.acquire(len(chunk))
-                for msg in chunk:
-                    send(producer, cfg.topic, msg)
-                producer.poll(0)
-                counts["sent"] += len(chunk)
-                if sent_counter is not None:
-                    with sent_counter.get_lock():
-                        sent_counter.value += len(chunk)
+            _send_all(producer, cfg.topic, messages, bucket, counts, sent_counter)
             if truth_writer is not None:
                 for g in truth:
                     truth_writer.writerow([g.meter_id, g.event_time, g.kind])
-                    counts[g.kind] = counts.get(g.kind, 0) + 1
-            else:
-                for g in truth:
-                    counts[g.kind] = counts.get(g.kind, 0) + 1
+            for g in truth:
+                counts[g.kind] = counts.get(g.kind, 0) + 1
             tick += 1
             counts["ticks"] = tick
+        # Late readings still held when the run stops are sent now (less than 5 minutes late).
+        _send_all(producer, cfg.topic, gen.drain_held(), bucket, counts, sent_counter)
     finally:
         remaining = producer.flush(30)
         counts["undelivered"] = remaining
         if truth_fh is not None:
             truth_fh.close()
     return counts
+
+
+def _send_all(producer, topic: str, messages: list[Message], bucket: TokenBucket, counts: dict[str, int],
+              sent_counter=None) -> None:
+    for i in range(0, len(messages), 100):
+        chunk = messages[i:i + 100]
+        bucket.acquire(len(chunk))
+        for msg in chunk:
+            send(producer, topic, msg)
+        producer.poll(0)
+        counts["sent"] += len(chunk)
+        if sent_counter is not None:
+            with sent_counter.get_lock():
+                sent_counter.value += len(chunk)
 
 
 def _worker_entry(meters, profiles, cfg, worker_id, sent_counter, stop_event, result_queue):
