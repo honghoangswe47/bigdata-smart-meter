@@ -70,12 +70,22 @@ def evaluate(
     alerts: Iterable[dict[str, Any]],
     labels: Iterable[dict[str, Any]],
     window_minutes: float = 5.0,
+    until: Any = None,
 ) -> list[dict[str, Any]]:
-    """Return one row per anomaly type / kind with precision and recall."""
+    """Return one row per anomaly type / kind with precision and recall.
+
+    `until` (optional) keeps only labels and alerts with event_time < until, e.g. the end
+    of the last window the stream closed, so a run-once test is not penalised for windows
+    that never reached the watermark.
+    """
     window = timedelta(minutes=window_minutes)
+    cutoff = _to_utc(until) if until is not None else None
     label_list = [
         {"meter_id": l["meter_id"], "event_time": _to_utc(l["event_time"]), "kind": l["kind"]} for l in labels
     ]
+    if cutoff is not None:
+        label_list = [l for l in label_list if l["event_time"] < cutoff]
+        alerts = [a for a in alerts if _to_utc(a["event_time"]) < cutoff]
     point_index: dict[tuple[str, datetime], set[str]] = defaultdict(set)
     by_meter: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for l in label_list:
@@ -204,9 +214,15 @@ def main() -> None:
     parser.add_argument("--ground-truth", type=Path, required=True)
     parser.add_argument("--window-minutes", type=float, default=5.0)
     parser.add_argument("--json-out", type=Path, default=None)
+    parser.add_argument("--until", default=None, help="Only score event_time < this ISO time (closed windows).")
     args = parser.parse_args()
 
-    rows = evaluate(load_alerts_parquet(args.output_dir), load_ground_truth(args.ground_truth), args.window_minutes)
+    rows = evaluate(
+        load_alerts_parquet(args.output_dir),
+        load_ground_truth(args.ground_truth),
+        args.window_minutes,
+        until=args.until,
+    )
     print(render_markdown(rows))
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)

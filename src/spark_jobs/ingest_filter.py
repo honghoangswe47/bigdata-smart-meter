@@ -31,6 +31,8 @@ def read_raw_stream(spark: SparkSession, config: PipelineConfig) -> DataFrame:
             F.col("value").cast("string").alias("raw_value"),
             F.col("partition").alias("source_partition"),
             F.col("offset").alias("source_offset"),
+            # Contract C2: producer send time (Kafka CreateTime), used for end-to-end latency
+            F.col("timestamp").alias("kafka_timestamp"),
             F.current_timestamp().alias("ingested_at"),
         )
 
@@ -44,6 +46,7 @@ def read_raw_stream(spark: SparkSession, config: PipelineConfig) -> DataFrame:
             F.col("value").alias("raw_value"),
             F.lit(0).alias("source_partition"),
             F.lit(-1).cast("long").alias("source_offset"),
+            F.lit(None).cast("timestamp").alias("kafka_timestamp"),
             F.current_timestamp().alias("ingested_at"),
         )
 
@@ -67,7 +70,8 @@ def parse_and_validate(
     """Parse raw JSON strings and split into (valid_df, invalid_df).
 
     Expects `raw_df` to contain at least `raw_value` (string). If `ingested_at`
-    is absent, attaches `current_timestamp()`.
+    is absent, attaches `current_timestamp()`; if `kafka_timestamp` is absent
+    (file source, tests), it is added as a null timestamp.
     """
     # Parse as MapType so Spark handles malformed JSON as NULL and supports both
     # canonical "kWh" and lowercase "kwh" without case-insensitive StructType collisions.
@@ -75,6 +79,8 @@ def parse_and_validate(
     base = raw_df
     if "ingested_at" not in base.columns:
         base = base.withColumn("ingested_at", F.current_timestamp())
+    if "kafka_timestamp" not in base.columns:
+        base = base.withColumn("kafka_timestamp", F.lit(None).cast("timestamp"))
 
     parsed_df = (
         base.withColumn("parsed", F.from_json(F.col("raw_value"), json_map_schema))
@@ -124,6 +130,7 @@ def parse_and_validate(
         "voltage",
         "district",
         F.hour("event_time").alias("hour_of_day"),
+        "kafka_timestamp",
         "ingested_at",
     )
 
@@ -132,6 +139,7 @@ def parse_and_validate(
         "meter_id",
         "raw_timestamp",
         "invalid_reason",
+        "kafka_timestamp",
         "ingested_at",
     )
 

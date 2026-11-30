@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from src.common.rules import (
     DEFAULT_HASH_BUCKETS,
     DEFAULT_MIN_ROLLING_SAMPLES,
+    DEFAULT_READING_INTERVAL_SECONDS,
     DEFAULT_RESERVOIR_SIZE,
     DEFAULT_ROLLING_LOOKBACK,
     DEFAULT_SAMPLE_RATE,
@@ -16,7 +17,18 @@ from src.common.rules import (
     DEFAULT_WINDOW_DURATION,
     DEFAULT_ZSCORE_THRESHOLD,
 )
-from src.common.schemas import KAFKA_TOPIC
+from src.common.schemas import KAFKA_TOPIC, parse_outputs
+
+
+def default_interval_seconds() -> float:
+    """READING_INTERVAL_SECONDS, else READING_INTERVAL_MINUTES x 60, else 3600 (hourly readings)."""
+    raw_seconds = os.getenv("READING_INTERVAL_SECONDS")
+    if raw_seconds:
+        return float(raw_seconds)
+    raw_minutes = os.getenv("READING_INTERVAL_MINUTES")
+    if raw_minutes:
+        return float(raw_minutes) * 60.0
+    return DEFAULT_READING_INTERVAL_SECONDS
 
 
 @dataclass
@@ -51,7 +63,8 @@ class PipelineConfig:
     zscore_threshold: float = float(os.getenv("ZSCORE_THRESHOLD", str(DEFAULT_ZSCORE_THRESHOLD)))
     rolling_lookback: int = int(os.getenv("ROLLING_LOOKBACK", str(DEFAULT_ROLLING_LOOKBACK)))
     min_rolling_samples: int = int(os.getenv("MIN_ROLLING_SAMPLES", str(DEFAULT_MIN_ROLLING_SAMPLES)))
-    interval_minutes: float = float(os.getenv("READING_INTERVAL_MINUTES", "60.0"))
+    # Contract C1: seconds between readings of one meter; `kWh` = energy in that interval.
+    interval_seconds: float = field(default_factory=lambda: default_interval_seconds())
 
     # Sink & checkpointing
     sink_mode: str = os.getenv("SINK_MODE", "parquet")  # "parquet", "json", "console", "elasticsearch"
@@ -60,6 +73,12 @@ class PipelineConfig:
     elasticsearch_url: str = os.getenv("ELASTICSEARCH_URL", "http://es01:9200")
     trigger_interval: str = os.getenv("TRIGGER_INTERVAL", "5 seconds")
     run_once: bool = False
+    # Which streaming queries to start (`--outputs`); see src.common.schemas.OUTPUT_DATASETS.
+    outputs: tuple = field(default_factory=lambda: parse_outputs(os.getenv("PIPELINE_OUTPUTS", "all")))
+
+    @property
+    def interval_minutes(self) -> float:
+        return float(self.interval_seconds) / 60.0
 
 
 def create_spark_session(config: PipelineConfig):
