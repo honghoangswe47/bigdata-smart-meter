@@ -59,14 +59,18 @@ the simulator used the same `READING_INTERVAL_SECONDS`, and the pipeline started
 | Duplicates | 0 duplicate window ids |
 | Voltage alerts | sag 95 of 97 injected, swell 107 of 110 |
 | kWh alerts | spike 280 vs 109 injected, zero drop 200 vs 139, consumption drop 118 vs 0. Too many false positives on simulator data. B's 92 % precision was measured on the mock stream, which has less noise. |
-| Missing readings | 3 alerts vs 120 injected: only windows the watermark had closed within the 4 minutes |
+| Missing readings | 3 alerts vs 120 injected. (Corrected 30/11: the cause is the detector's tolerance, not unclosed windows. See below.) |
 
-Follow-ups before the perf campaign:
+Follow-ups before the perf campaign (fixed 30/11, results in [test_results.md](test_results.md#follow-up-fixes-and-live-simulator-check-30112026)):
 
-1. **Simulator (A).** `max(0, gauss(mean, std))` produces natural zero readings (about 0.4 % of draws), which the detector correctly reports as zero drops. Use a distribution that never reaches zero (for example lognormal, matched to the same mean and std).
-2. **Detector (B).** Readings that raise an alert are left out of the rolling history. After a real level shift (for example a new EV charger), or a run with the wrong interval, the baseline never catches up and every reading alerts. Re-baseline after N consecutive alerts, or keep a clipped value in the history. Seen on 30/11 after a mismatched-interval run: 8,128 spike alerts in 24k readings.
-3. **Simulator (A).** A "late" reading should keep its true timestamp and only be sent late. It should not reuse the timestamp of an earlier reading, which would collide with that reading's `_id`.
+1. ✅ **Simulator (A): natural zeros.** Normal readings are redrawn below a standby floor (10 % of the hourly mean), so only an injected `zero_drop` reads 0. Lognormal was rejected: it would raise false spikes.
+2. ✅ **Detector (B): stuck baseline.** Alerted readings go into the history clipped to expected ± z × std, so a meter re-baselines after a level shift. Also new defaults in `src/common/rules.py` (lookback 30, min 12, std floor 0.8, z 3.5), because the noisy std of 8–12 readings caused most false spikes and drops. **B to review.**
+3. ✅ **Simulator (A): late readings.** They keep their true timestamp and are sent 5–10 minutes later.
 4. **Ops.** Always pass one `READING_INTERVAL_SECONDS` to both sides. `perf/run_scenario.sh` does this; a manual `--interval-seconds` on the simulator alone does not. When deleting indices, name them, and add `?ignore_unavailable=true`; Elasticsearch rejects wildcard deletes.
+
+Live check after the fixes (1,000 meters, 10 s, 7 min): no readings lost; spikes 200 of 200 found with 36 false (was 171 false); zero drops 220 of 220 with none false; 4 false drops (was 118); latency p50 6.3 s, p95 9.5 s.
+
+Open: **missing readings.** 0 alerts for 219 injected. The detector alerts only when a meter misses at least 4 of 30 readings in a 5-minute window, and the simulator only drops single readings. Decide with B: the simulator injects outages (several intervals in a row), or the tolerance goes down.
 
 ## Specs for the remaining build work
 

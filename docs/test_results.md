@@ -4,7 +4,7 @@ Run on 30/11/2026 with `docker compose run --rm spark-test` on the stack image `
 (Apache Spark 3.5.9, Python 3.10.12, pytest 9.2.0, local mode `local[2]`).
 JUnit report: [`docs/test_reports/junit.xml`](test_reports/junit.xml).
 
-**Result: 31 tests passed, 0 failed, 0 skipped** (21 pure-Python unit tests, 10 PySpark functional tests; plus 17 subtests, which the JUnit file counts separately).
+**Result: 48 tests passed, 0 failed, 0 skipped** (21 pure-Python unit tests, 16 simulator unit tests, 11 PySpark functional tests; plus 17 subtests, which the JUnit file counts separately). Last run after the follow-up fixes on 30/11 (see the end of this page); the suite passed twice in a row.
 
 ## Results by test-plan ID
 
@@ -14,12 +14,17 @@ JUnit report: [`docs/test_reports/junit.xml`](test_reports/junit.xml).
 | FT-02 | 2.4.1 Filter | `TestValidationRules` (3), `test_2_4_1_ingest_parse_and_filter`, `test_c2_kafka_timestamp_column_passthrough` | ✅ Pass |
 | FT-03 | 2.4.2 Sampling | `TestSamplingRules` (3), `test_2_4_2_hash_by_meter_and_reservoir_sampling`, `test_sampling_accuracy_math` | ✅ Pass |
 | FT-04 | 2.4.4 Join | `test_2_4_4_stream_static_enrichment` | ✅ Pass |
-| FT-05 | 2.4.3 Windows + watermark | `test_2_4_3_windowed_aggregates`, **`test_ft05_late_events_dropped_after_watermark_in_streaming`** (a 19:03 reading arriving after the watermark reached 19:06 is not added to the closed [19:00, 19:05) window) | ✅ Pass |
-| FT-06 | 2.4.5 Anomalies | `TestAnomalyRules` (3), `test_zero_drop_and_capacity_thresholds_scale`, `test_2_4_5_rolling_and_profile_anomaly_detection`, `test_missing_readings_detection`, **`test_ft06_low_false_positive_rate_on_normal_stream`** (bound: < 1 % alerts on 2,100 normal readings, 0 missing-readings alerts) | ✅ Pass |
+| FT-05 | 2.4.3 Windows + watermark | `test_2_4_3_windowed_aggregates`, **`test_ft05_late_events_dropped_after_watermark_in_streaming`** (a 19:03 reading arriving after the watermark reached 19:06 is not added to the closed [19:00, 19:05) window) | ✅ Pass (test fixed 30/11, see below) |
+| FT-06 | 2.4.5 Anomalies | `TestAnomalyRules` (3), `test_zero_drop_and_capacity_thresholds_scale`, `test_2_4_5_rolling_and_profile_anomaly_detection`, `test_missing_readings_detection`, `test_rolling_detector_rebaselines_after_level_shift`, **`test_ft06_low_false_positive_rate_on_normal_stream`** (bound: < 1 % alerts on 2,100 normal readings, 0 missing-readings alerts) | ✅ Pass |
 | FT-07 | End to end | `test_end_to_end_structured_streaming_file_to_parquet`, `test_ft05_...` (also checks `--outputs` writes only the selected dataset) | ✅ Pass |
+| — | 2.3.1/2.3.2 Simulator | `tests/test_simulator.py` (16): payload contract, kWh scaling (C1), fault rates, no natural zeros, late readings keep their timestamp and are sent 5–10 min later, rate control, worker loop | ✅ Pass |
 | — | Config / tools | `test_default_interval_seconds_env_precedence`, `test_window_math_helpers`, `test_parse_outputs`, `test_anomaly_accuracy_matching`, `test_median_aggregation_and_chart_generation` | ✅ Pass |
 
 ## Anomaly detection accuracy (finding 3, finding 4)
+
+The tables in this section were measured on the mock stream with the earlier detector settings
+(z 3.0, lookback 12, min 8 samples, std floor 0.5). The current settings and the live simulator
+results are in the last section.
 
 Measured with `src/analysis/anomaly_accuracy.py` against the mock generator's ground-truth file.
 Data: 200 meters × 12 one-minute batches (19:00–19:11), seed 42, 3 % anomalies, 2 % invalid,
@@ -86,3 +91,48 @@ docker compose run --rm spark-test python3 -m src.analysis.anomaly_accuracy --ou
   --ground-truth tmp_eval/s60/ground_truth.csv --until 2026-11-20T19:05:00Z
 docker compose run --rm spark-test python3 -m src.analysis.sampling_accuracy --output-dir tmp_eval/s60/out
 ```
+
+## Follow-up fixes and live simulator check (30/11/2026)
+
+The first live run on simulator data (1,000 meters, 10 s interval, 4 min) raised 280 spike alerts for
+109 injected spikes, 200 zero drops for 139, and 118 consumption drops for none. Three causes, all fixed:
+
+| Fix | Where | What changed |
+|---|---|---|
+| Natural zeros | `src/ingestion/simulator.py` | `max(0, gauss)` read exactly 0 on about 0.6 % of residential draws. Normal readings are now redrawn below a standby floor of 10 % of the hourly mean, so only an injected `zero_drop` reads 0. A lognormal was tested and rejected: with the profiles' spread it puts about 1.2 % of normal readings above +3 sigma, so false spikes would double. |
+| Noisy rolling std | `src/common/rules.py` | With 8–12 previous readings, the sample std alone flagged about 0.65 % of normal readings as spikes and 0.65 % as drops (simulated; it matches the live counts). New defaults: lookback 30, min 12 samples, std floor 0.8 × profile std, z ≥ 3.5. Simulated false-alert rate: about 0.07 % each way. `--zscore-threshold` now takes its default from `rules.py` instead of a hard-coded 3.0. |
+| Stuck baseline | `src/spark_jobs/anomaly_detection.py` | Alerted readings were left out of the history, so after a real level shift the baseline never moved (8,128 spike alerts in one run). They now go in clipped to expected ± z × std: one spike moves the baseline only slightly, and a meter whose usage triples re-baselines within about 5 readings (simulated: 5 alerts instead of 140). |
+| Late readings | `src/ingestion/simulator.py` | A late reading reused an earlier timestamp and overwrote that reading's `_id`. It now keeps its true timestamp and is sent 5–10 minutes later; readings still held when a run stops are sent then. |
+
+Two tests were also fixed. Neither change is in the pipeline code:
+
+- **FT-06 and FT-07 (test helper).** Spark's file source orders files by modification time in milliseconds. The helper wrote all batch files in the same millisecond, so their order was random. Then a later batch could advance the watermark first, and earlier readings were dropped as late (150 false missing-readings alerts in one run). Each file now gets its own modification time, one second apart.
+- **FT-05.** Since Spark 3.4, a stateful operator drops late rows using the previous batch's watermark but closes windows with the current one. So a late row in the batch right after the watermark jump still lands in the window being closed. The test passed only when the random file order happened to add an extra batch. It now has one more batch before the late row, so it tests what it claims.
+
+**Live check after the fixes.** 1,000 meters, 10 s interval, 7 minutes, fresh pipeline (`--sink both`, rolling mode), ground truth `perf/ground_truth/livecheck2.csv` (not committed):
+
+| Check | Result |
+|---|---|
+| Delivery | 42,781 sent → 42,321 enriched + 460 invalid. Nothing lost or overwritten. |
+| Latency (indexed_at − kafka_timestamp) | p50 6.3 s, p95 9.5 s, p99 10.6 s |
+| Consumption spike | 236 alerts, 200 of 200 injected found: precision 84.7 %, recall 100 % |
+| Sudden zero drop | 220 alerts, 220 of 220 found: 100 % / 100 % |
+| Consumption drop | 4 alerts, none injected (was 118) |
+| Voltage sag / swell | 190 of 190 (100 % / 100 %); 191 of 191 with 4 extra swells (97.9 % / 100 %) |
+| Missing readings | 0 alerts for 219 injected. See below. |
+
+The 36 false spikes are ordinary noise just past the threshold (z from 3.5 to 5.1, 0.085 % of
+readings), 27 of them on residential meters. A threshold of z 4.0 would remove about half of them.
+
+**Missing readings need a decision.** At a 10 s interval a meter should send 30 readings per
+5-minute window, and the detector alerts only below 27 (tolerance 3). The simulator drops single,
+isolated readings, and invalid and very late readings also leave gaps. Together that is about 2.5 % of
+readings, so a window rarely loses 4. So the detector, by design, finds outages, not single
+dropped readings. Either the simulator should also inject outages (a meter silent for several
+intervals in a row), or the tolerance should go down. The earlier note that "few windows had closed"
+was wrong.
+
+The anomaly query's batches take about 10.5 s at 100 msg/s, against about 5 s for the other six
+queries, which share the worker's 2 cores. The longer history is not the cause: offline, 1,000 meters
+per batch take about 0.5 s with lookback 12 or 30.
+
