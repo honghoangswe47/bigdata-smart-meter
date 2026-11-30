@@ -23,23 +23,23 @@ simulator itself does not exist yet; a replay script stands in for it.
 | 2.6.1 | Test plan | Done (S1–S5 in `docs/test_plan.md`) | Add the measurement method (below). |
 | 2.6.3 | Perf runs, 3 repeats, charts | Not started. Planned 30/11–3/12. | Build the harness, then run 15 runs. |
 | 2.7.1 / 2.7.3 / 2.7.4 | Report chapters, cleanup, video | — | Scheduled below. |
-| 3.1a / 3.3 / 3.4 / 3.6 | Seminar: ES internals, sections 1–3, demo, video | 3.1a notes (check). Sections 1–3 due 2/12. | Scheduled below. |
 
 ## Schedule (compressed)
 
 The critical path is simulator → idempotent sink and latency fields → perf harness → perf runs →
-B's analysis (2.6.4) → performance chapter. Kibana and the seminar demo are not on that path, so they come after the runs.
+B's analysis (2.6.4) → performance chapter. Kibana is not on that path, so it comes after the runs.
+The seminar is already finished and is out of scope for this plan.
 
 | Date | Member A work | Done when | Hand-off |
 |---|---|---|---|
 | **Mon 30/11** | ✅ Merge stack, verify end to end. Raise Docker memory and start the full stack with Kibana. Send B the evaluation and decisions C1–C6. | `check_stack.py` all PASS, including Kibana | B: answers on C1–C6 |
 | **Tue 1/12** | 2.3.1 + 2.3.2 simulator and producer | 1,000 meters at 1 msg/s per meter for 10 minutes; ground-truth anomaly log written | B: tests the pipeline on simulator data |
-| **Wed 2/12** | 2.4.6 sink: deterministic ids, `--sink both`, ES templates + `indexed_at` ingest pipeline. Evening: seminar sections 1–3 (3.3). | Re-running a window does not duplicate it; Parquet history in `output/` | B: has merged C1 + C2 (kWh scaling, `kafka_timestamp`) |
+| **Wed 2/12** | 2.4.6 sink: deterministic ids, `--sink both`, ES templates + `indexed_at` ingest pipeline. | Re-running a window does not duplicate it; Parquet history in `output/` | B: has merged C1 + C2 (kWh scaling, `kafka_timestamp`) |
 | **Thu 3/12** | 2.6.3 harness: progress listener, lag monitor, docker-stats sampler, `perf/run_scenario.sh`. Dry run of S1. | One S1 run produces a complete CSV row | — |
 | **Fri 4/12** | 2.6.3 runs: S1–S5 × 3 (about 3 h, Kibana stopped) | `perf/results/benchmarks.csv` with 15 rows | **B: CSV for 2.6.4** (planned 3/12, one day late) |
-| **Sat 5/12** | 2.5.1 Kibana: data views + 4 dashboards, exported to `kibana/`. 3.4 seminar demo script on the 3-node cluster. | `scripts/setup_kibana.py` recreates all dashboards on a fresh stack | B: dashboard screenshots for the slides |
-| **Sun 6/12** | Sync. Report: architecture + implementation chapters. Rehearse the seminar. | Chapter drafts in the shared report | B: results section (2.6.4) |
-| **Mon 7/12** | Record the seminar video (3.6). Performance chapter, using B's analysis. | Video link | — |
+| **Sat 5/12** | 2.5.1 Kibana: data views + 4 dashboards, exported to `kibana/`. | `scripts/setup_kibana.py` recreates all dashboards on a fresh stack | B: dashboard screenshots for the slides |
+| **Sun 6/12** | Sync. Report: architecture + implementation chapters. | Chapter drafts in the shared report | B: results section (2.6.4) |
+| **Mon 7/12** | Performance chapter, using B's analysis. Buffer: re-run any scenario whose 3 repeats disagree. | Chapter draft; no scenario with a run >20 % off its median left unexplained | — |
 | **Tue 8/12** | 2.7.3 cleanup: README, one-command run on a fresh clone, remove dead code. Report final. | Fresh clone: `docker compose up -d` + 3 commands reach the dashboards | — |
 | **9–10/12** | Record and edit the project video (2.7.4). Cross-review (4.1). | Checklist done | Both |
 | **Fri 11/12** | Submit to the LMS (4.2) | — | Both |
@@ -119,18 +119,6 @@ The procedure for each run is in `perf/run_scenario.sh <scenario> <repeat>`:
 
 Keep conditions the same for every run: the same laptop on power, other apps closed, Kibana
 stopped, Elasticsearch in single mode. Record the hardware in the report.
-
-### 3.4 Seminar demo: `scripts/seminar_demo.sh`
-
-Run it in cluster mode (`COMPOSE_PROFILES=cluster`) with Spark stopped, so it fits in memory. The
-script reindexes `meter-readings-enriched` into `meter-demo` with 3 primaries and 1 replica, then
-walks through these steps:
-
-1. `_cat/shards`: where each primary and replica lives.
-2. A search and a `terms` + `date_histogram` aggregation, the query-then-fetch walkthrough for B's sections.
-3. Stop es02: health turns yellow, replicas are promoted, the search still succeeds.
-4. Start es02: shards relocate and health returns to green.
-5. `_refresh` and the near-real-time behaviour: index a document, search it before and after refresh.
 
 ## Risks for the remaining 12 days
 

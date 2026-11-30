@@ -36,7 +36,7 @@ before integration, mostly: what `kWh` means, document ids, and timestamps for l
 | 2.6.1 | Test plan | ✅ Done | FT-01–FT-07 and S1–S5 are defined. The measurement method was missing; it is now in `member_a_plan.md`. |
 | 2.6.2 | Functional tests | ⚠️ Mostly done | Every stage is tested, and there is an end-to-end file → Parquet test. Gaps: FT-05 (late events) and FT-06 ("0 false positives") are claimed but not tested. There is no "Test results" document, which is the WBS deliverable (finding 6). |
 | 2.6.4 | Results analysis | 🟡 Ready, waiting for data | `analyze_results.py` computes medians of the 3 repeats, flags bottlenecks, and writes a Markdown table and 2 charts. The CSV columns are now fixed in contract C5. |
-| 3.1b, 3.3 (§4–6), 3.5, 2.7.2 | Seminar research, sections, slides, project slides | ❓ Not in the repo | Cannot be evaluated here. Seminar sections 4–6 are due 2/12. Ask B for status at the sync. |
+| 2.7.2 | Project slides | ❓ Not in the repo | Due 7–8/12. Ask B for status at the sync. (The seminar is finished and out of scope here.) |
 
 ## Findings, in priority order
 

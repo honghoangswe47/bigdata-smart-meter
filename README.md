@@ -102,7 +102,7 @@ python -m src.analysis.analyze_results --input-csv perf/results/benchmarks.csv -
 | Elasticsearch | http://localhost:9200 | `http://es01:9200` |
 | Kibana | http://localhost:5601 | — |
 
-Everyday commands, cluster mode for the seminar demo, memory budget and troubleshooting:
+Everyday commands, the optional 3-node Elasticsearch cluster, memory budget and troubleshooting:
 [docs/stack_setup.md](docs/stack_setup.md).
 
 ## Repository layout

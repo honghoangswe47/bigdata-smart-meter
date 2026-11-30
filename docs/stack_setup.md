@@ -1,6 +1,6 @@
 # Stack setup and operations (WBS 2.2.1, 2.2.2)
 
-One Docker Compose stack for the mini-project and the seminar demo. It runs the same way on
+One Docker Compose stack for the mini-project. It runs the same way on
 **macOS with Apple Silicon** and on **Windows (Docker Desktop + WSL 2)**. Every image has native
 `arm64` and `amd64` builds, so there is no emulation and no `platform:` setting.
 
@@ -83,7 +83,7 @@ Extra arguments are passed to `src/spark_jobs/pipeline.py` (`--sink parquet`, `-
 `--window-duration "1 minute"`, ...). Checkpoints go to `checkpoints/cluster/`; delete that folder
 to re-read the topic from scratch.
 
-## 5. Switch to the 3-node cluster (seminar demo)
+## 5. Optional: switch to the 3-node Elasticsearch cluster
 
 Set **one line in `.env`**: `COMPOSE_PROFILES=single` (1 node) or `COMPOSE_PROFILES=cluster` (es01–es03).
 

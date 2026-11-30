@@ -4,7 +4,7 @@
 #
 # Elasticsearch mode is chosen by ONE line in .env:
 #   COMPOSE_PROFILES=single    -> 1 Elasticsearch node (daily development, performance runs)
-#   COMPOSE_PROFILES=cluster   -> 3 Elasticsearch nodes (seminar demo: shards, replicas, failover)
+#   COMPOSE_PROFILES=cluster   -> 3 Elasticsearch nodes (optional: shards, replicas, failover)
 # Run `docker compose down` before switching.
 #
 # Spark workers scale with:  docker compose up -d --scale spark-worker=2   (scenarios S4/S5)
