@@ -46,6 +46,9 @@ def run_pipeline(config: PipelineConfig, anomaly_mode: str = "rolling", spark=No
     if owns_spark:
         spark = create_spark_session(config)
     try:
+        from src.monitoring.progress_listener import maybe_register_progress_listener
+
+        maybe_register_progress_listener(spark)  # no-op unless PIPELINE_PROGRESS_LOG / --progress-log is set
         raw_df = read_raw_stream(spark, config)
         valid_df, invalid_df = parse_and_validate(
             raw_df,
@@ -140,7 +143,9 @@ def parse_args() -> tuple[PipelineConfig, str]:
     parser.add_argument("--kafka-offsets", default="latest")
     parser.add_argument("--metadata", default="data/metadata/meters_metadata.csv")
     parser.add_argument("--profiles", default="data/profiles/load_profiles.json")
-    parser.add_argument("--sink", choices=["parquet", "json", "console", "elasticsearch"], default="parquet")
+    parser.add_argument("--sink", choices=["parquet", "json", "console", "elasticsearch", "both"], default="parquet")
+    parser.add_argument("--progress-log", default=os.getenv("PIPELINE_PROGRESS_LOG"),
+                        help="Append StreamingQueryProgress events as JSONL to this path (perf harness).")
     parser.add_argument("--output-dir", default="output")
     parser.add_argument("--checkpoint-dir", default="checkpoints")
     parser.add_argument("--es-url", default=os.getenv("ELASTICSEARCH_URL", "http://es01:9200"))
@@ -153,6 +158,8 @@ def parse_args() -> tuple[PipelineConfig, str]:
     parser.add_argument("--run-once", action="store_true", help="Process available files and exit cleanly.")
     parser.add_argument("--master", default=os.getenv("SPARK_MASTER", "local[2]"))
     args = parser.parse_args()
+    if args.progress_log:
+        os.environ["PIPELINE_PROGRESS_LOG"] = args.progress_log
 
     cfg = PipelineConfig(
         master=args.master,
