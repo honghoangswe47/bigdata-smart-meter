@@ -22,6 +22,23 @@ before integration, mostly: what `kWh` means, document ids, and timestamps for l
 | Live run | 2,000 sent → **1,955 valid + 45 invalid**, so nothing was lost or double-counted. All 6 indices were filled: 621 meter windows, 28 district windows, 98 alerts, 168 sampled readings. |
 | Duplicate windows in ES | 0 in this run-once test. Continuous runs will create duplicates (finding 2). |
 
+## Fix status (30/11/2026, branch `feat/member-b-fixes`)
+
+B confirmed every recommendation and decisions C1–C6. The fixes below are in the commits listed.
+Numbers and test results are in [test_results.md](test_results.md).
+
+| # | Finding | Status | Commit |
+|---|---|---|---|
+| 1 | kWh units (C1) | ✅ Fixed. Baselines, zero-drop thresholds and capacity are scaled by `interval / 3600`. The interval comes from `READING_INTERVAL_SECONDS` or `--interval-seconds`; the mock emits per-interval energy. | `2b7f063`, `c5788db` |
+| 2 | ES sink not idempotent | ⏳ Member A (WBS 2.4.6) | — |
+| 3 | False positives | ✅ Fixed. Std floor 0.5 × profile std, min 8 samples, flagged readings left out of the history. At a 60 s interval, overall precision went from 19.3 % to 91.9 % (11.7 % → 97.1 % in closed windows), with every spike and zero drop still found. | `2b7f063` |
+| 4 | Missing readings not detected | ✅ Fixed. New `missing_readings` alerts go to `meter-anomaly-alerts-missing`: 94.1 % precision, 70.6 % recall in closed windows. | `2b7f063` |
+| 5 | Cost of 6 queries | ✅ `--outputs` / `PIPELINE_OUTPUTS` option added. The single `foreachBatch` fan-out is not built; the bottleneck write-up belongs in 2.6.4. | `2b7f063` |
+| 6 | Test gaps, no results document | ✅ FT-05 and FT-06 tests added, plus C1, C2, missing-readings and `--outputs` tests: 31 tests pass. JUnit report and `docs/test_results.md` written. A Kafka source test is still missing; it is covered by the live stack runs. | `76e925a` |
+| 7 | Q4 sampling accuracy | ✅ `src/analysis/sampling_accuracy.py`. At 1,000 meters: fleet error 0.06 %, median per-district error 32 %. | `76e925a` |
+| 8 | Kafka timestamp dropped (C2) | ✅ `kafka_timestamp` on valid, invalid, enriched and sampled rows and on alerts. | `2b7f063` |
+| 9 | Integration defaults | ✅ Done in the stack merge | `af0f981` |
+
 ## WBS item by item
 
 | WBS | Deliverable | Rating | Evidence and notes |

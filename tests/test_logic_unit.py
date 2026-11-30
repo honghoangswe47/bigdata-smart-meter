@@ -242,5 +242,129 @@ class TestBenchmarkAnalysis(unittest.TestCase):
                 self.assertTrue(p.exists() and p.stat().st_size > 0)
 
 
+
+class TestIntervalScalingC1(unittest.TestCase):
+    """Contract C1: kWh is energy per reading interval; baselines and thresholds scale with it."""
+
+    def test_profile_baselines_scale_with_interval(self) -> None:
+        profiles = build_default_profiles()
+        hourly = {(r["customer_type"], r["hour_of_day"]): r for r in build_profile_baseline_rows(profiles)}
+        ten_s = {
+            (r["customer_type"], r["hour_of_day"]): r
+            for r in build_profile_baseline_rows(profiles, interval_seconds=10)
+        }
+        key = ("residential", 19)
+        self.assertAlmostEqual(ten_s[key]["profile_expected_kwh"], hourly[key]["profile_expected_kwh"] / 360)
+        self.assertAlmostEqual(ten_s[key]["profile_expected_std"], hourly[key]["profile_expected_std"] / 360)
+        with self.assertRaises(ValueError):
+            build_profile_baseline_rows(profiles, interval_seconds=0)
+
+    def test_zero_drop_and_capacity_thresholds_scale(self) -> None:
+        # 1-minute interval: expected 1.2 kWh/h -> 0.02 kWh per reading
+        alerts = classify_anomaly(kwh=0.0, voltage=240.0, expected_kwh=0.02, expected_std=0.004, interval_minutes=1)
+        self.assertIn("sudden_zero_drop", {a["anomaly_type"] for a in alerts})
+        # Same energy judged as an hourly value is a normal low reading, not a zero drop
+        alerts_hourly = classify_anomaly(kwh=0.02, voltage=240.0, expected_kwh=0.02, expected_std=0.004)
+        self.assertEqual(alerts_hourly, [])
+        # Capacity 10 kW over 1 minute x 1.25 = 0.2083 kWh
+        cap = classify_anomaly(kwh=0.25, voltage=240.0, contract_capacity_kw=10.0, interval_minutes=1)
+        self.assertIn("capacity_exceeded", {a["anomaly_type"] for a in cap})
+
+    def test_default_interval_seconds_env_precedence(self) -> None:
+        from unittest import mock
+
+        from src.spark_jobs.config import default_interval_seconds
+
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(default_interval_seconds(), 3600.0)
+        with mock.patch.dict("os.environ", {"READING_INTERVAL_MINUTES": "15"}, clear=True):
+            self.assertEqual(default_interval_seconds(), 900.0)
+        with mock.patch.dict(
+            "os.environ", {"READING_INTERVAL_SECONDS": "10", "READING_INTERVAL_MINUTES": "15"}, clear=True
+        ):
+            self.assertEqual(default_interval_seconds(), 10.0)
+
+    def test_window_math_helpers(self) -> None:
+        from src.common.rules import (
+            expected_readings_per_window,
+            missing_readings_tolerance,
+            parse_duration_seconds,
+        )
+
+        self.assertEqual(parse_duration_seconds("5 minutes"), 300.0)
+        self.assertEqual(parse_duration_seconds("30 seconds"), 30.0)
+        self.assertEqual(expected_readings_per_window(300, 60), 5)
+        self.assertEqual(expected_readings_per_window(300, 3600), 0)
+        self.assertEqual(missing_readings_tolerance(5), 0)
+        self.assertEqual(missing_readings_tolerance(30), 3)
+        with self.assertRaises(ValueError):
+            parse_duration_seconds("soon")
+
+    def test_mock_generator_interval_energy_and_labels(self) -> None:
+        meters = [{"meter_id": f"MTR-{i:05d}", "district": "D1", "customer_type": "residential"} for i in range(1, 401)]
+        profiles = build_default_profiles()
+        labels: list[dict[str, str]] = []
+        lines, stats = generate_batch_lines(
+            meters, profiles, datetime(2026, 11, 20, 19, 0, tzinfo=timezone.utc), random.Random(3),
+            invalid_rate=0.0, anomaly_rate=0.0, late_rate=0.0, interval_seconds=60, missing_rate=0.05, labels=labels,
+        )
+        self.assertEqual(len(lines) + stats["missing_injected"], 400)
+        self.assertEqual(sum(1 for l in labels if l["kind"] == "missing"), stats["missing_injected"])
+        self.assertGreater(stats["missing_injected"], 0)
+        mean_kwh = sum(json.loads(l)["kWh"] for l in lines) / len(lines)
+        hourly_mean = profiles["customer_profiles"]["residential"]["hourly_kwh_mean"][19]
+        self.assertAlmostEqual(mean_kwh, hourly_mean / 60, delta=hourly_mean / 60 * 0.15)
+
+
+class TestOutputsSelection(unittest.TestCase):
+    def test_parse_outputs(self) -> None:
+        from src.common.schemas import ALL_OUTPUTS, parse_outputs
+
+        self.assertEqual(parse_outputs("all"), ALL_OUTPUTS)
+        self.assertEqual(parse_outputs(None), ALL_OUTPUTS)
+        self.assertEqual(parse_outputs("enriched, anomalies,enriched"), ("enriched", "anomalies"))
+        with self.assertRaises(ValueError):
+            parse_outputs("enriched,bogus")
+
+
+class TestAccuracyTools(unittest.TestCase):
+    def test_anomaly_accuracy_matching(self) -> None:
+        from src.analysis.anomaly_accuracy import evaluate
+
+        labels = [
+            {"meter_id": "M1", "event_time": "2026-11-20T19:01:00Z", "kind": "spike"},
+            {"meter_id": "M2", "event_time": "2026-11-20T19:02:00Z", "kind": "voltage_sag"},
+            {"meter_id": "M3", "event_time": "2026-11-20T19:03:00Z", "kind": "missing"},
+            {"meter_id": "M4", "event_time": "2026-11-20T19:07:00Z", "kind": "missing"},
+        ]
+        alerts = [
+            {"meter_id": "M1", "event_time": "2026-11-20T19:01:00Z", "anomaly_type": "consumption_spike"},
+            {"meter_id": "M9", "event_time": "2026-11-20T19:01:00Z", "anomaly_type": "consumption_spike"},
+            {"meter_id": "M2", "event_time": "2026-11-20T19:02:00Z", "anomaly_type": "voltage_sag"},
+            {"meter_id": "M3", "event_time": "2026-11-20T19:00:00Z", "anomaly_type": "missing_readings"},
+        ]
+        rows = {r["kind"]: r for r in evaluate(alerts, labels, window_minutes=5)}
+        self.assertEqual(rows["spike"]["precision"], 0.5)
+        self.assertEqual(rows["spike"]["recall"], 1.0)
+        self.assertEqual(rows["missing"]["recall"], 0.5)
+        self.assertEqual(rows["missing"]["precision"], 1.0)
+        closed = {r["kind"]: r for r in evaluate(alerts, labels, window_minutes=5, until="2026-11-20T19:05:00Z")}
+        self.assertEqual(closed["missing"]["recall"], 1.0)
+
+    def test_sampling_accuracy_math(self) -> None:
+        from src.analysis.sampling_accuracy import sampling_errors, summarize
+
+        full = {("w0", "D1"): 100.0, ("w0", "D2"): 50.0}
+        sampled = {("w0", "D1"): 11.0, ("w0", "D2"): 4.0}
+        rows = {r["district"]: r for r in sampling_errors(full, sampled, sample_rate=0.1)}
+        self.assertAlmostEqual(rows["D1"]["error_pct"], 10.0)
+        self.assertAlmostEqual(rows["D2"]["error_pct"], -20.0)
+        summary = summarize(list(rows.values()), 0.1)
+        self.assertAlmostEqual(summary["fleet_error_pct"], 0.0)
+        self.assertAlmostEqual(summary["mean_abs_error_pct"], 15.0)
+        with self.assertRaises(ValueError):
+            sampling_errors(full, sampled, sample_rate=0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -28,10 +28,46 @@ INDEX_METER_WINDOWS: str = "meter-window-aggregates"
 INDEX_DISTRICT_WINDOWS: str = "district-window-aggregates"
 INDEX_ANOMALY_ALERTS: str = "meter-anomaly-alerts"
 INDEX_INVALID_READINGS: str = "meter-readings-invalid"
+# Missing-readings alerts share the alert schema; the name matches the `meter-anomaly-alerts*` pattern.
+INDEX_MISSING_ALERTS: str = "meter-anomaly-alerts-missing"
+
+# `--outputs` names -> datasets they start (contract: docs/interface_contract.md)
+OUTPUT_DATASETS: dict[str, tuple[str, ...]] = {
+    "enriched": (INDEX_ENRICHED_READINGS,),
+    "sampled": (INDEX_SAMPLED_READINGS,),
+    "invalid": (INDEX_INVALID_READINGS,),
+    "meter_windows": (INDEX_METER_WINDOWS,),
+    "district_windows": (INDEX_DISTRICT_WINDOWS,),
+    "anomalies": (INDEX_ANOMALY_ALERTS, INDEX_MISSING_ALERTS),
+}
+ALL_OUTPUTS: tuple[str, ...] = tuple(OUTPUT_DATASETS)
 
 
-def build_profile_baseline_rows(load_profiles: dict[str, Any]) -> list[dict[str, Any]]:
-    """Flatten load_profiles.json into hourly rows for Spark broadcast joins."""
+def parse_outputs(value: str | None) -> tuple[str, ...]:
+    """Parse a comma list such as 'enriched,anomalies' (or 'all') into output names."""
+    if value is None or not str(value).strip() or str(value).strip().lower() == "all":
+        return ALL_OUTPUTS
+    names = tuple(dict.fromkeys(v.strip() for v in str(value).split(",") if v.strip()))
+    unknown = [n for n in names if n not in OUTPUT_DATASETS]
+    if unknown:
+        raise ValueError(f"Unknown outputs {unknown}; choose from {', '.join(ALL_OUTPUTS)} or 'all'")
+    if not names:
+        raise ValueError("At least one output is required")
+    return names
+
+
+def build_profile_baseline_rows(
+    load_profiles: dict[str, Any],
+    interval_seconds: float = 3600.0,
+) -> list[dict[str, Any]]:
+    """Flatten load_profiles.json into hourly rows for Spark broadcast joins.
+
+    Profiles are kWh per hour; mean and std are scaled by interval_seconds / 3600 so
+    they compare directly with a reading's per-interval energy (contract C1).
+    """
+    if interval_seconds is None or float(interval_seconds) <= 0:
+        raise ValueError(f"interval_seconds must be positive, got {interval_seconds}")
+    scale = float(interval_seconds) / 3600.0
     rows: list[dict[str, Any]] = []
     customer_profiles = load_profiles.get("customer_profiles", {})
     voltage_cfg = load_profiles.get("voltage", {})
@@ -48,8 +84,8 @@ def build_profile_baseline_rows(load_profiles: dict[str, Any]) -> list[dict[str,
                 {
                     "customer_type": str(customer_type),
                     "hour_of_day": int(hour),
-                    "profile_expected_kwh": float(hourly_mean[hour]),
-                    "profile_expected_std": float(hourly_std[hour]),
+                    "profile_expected_kwh": float(hourly_mean[hour]) * scale,
+                    "profile_expected_std": float(hourly_std[hour]) * scale,
                     "profile_voltage_mean": v_mean,
                     "profile_voltage_std": v_std,
                 }
