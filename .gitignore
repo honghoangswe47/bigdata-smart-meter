@@ -15,6 +15,10 @@ spark-warehouse/
 checkpoints/
 output/
 
+# Generated mock streams and perf run artifacts (perf/results/benchmarks.csv IS committed)
+data/sample/
+perf/results/*/
+
 # Raw downloaded datasets (too large for Git)
 data/raw/*
 !data/raw/.gitkeep

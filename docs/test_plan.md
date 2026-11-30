@@ -2,6 +2,7 @@
 
 ## 1. Functional Tests (Owner: Member B — WBS 2.6.2)
 Automated in `tests/test_logic_unit.py` (pure Python) and `tests/test_spark_functional.py` (PySpark Structured Streaming).
+Run all of them with `docker compose run --rm spark-test` (Spark 3.5.9 image, local mode).
 
 | ID | Stage | Test Scenario | Pass Criteria |
 |---|---|---|---|
@@ -15,6 +16,7 @@ Automated in `tests/test_logic_unit.py` (pure Python) and `tests/test_spark_func
 
 ## 2. Performance Scenarios (Runs: Member A — 2.6.3; Analysis: Member B — 2.6.4)
 Each scenario runs **3 repeats**; report the **median** via `python -m src.analysis.analyze_results --input-csv <file>`.
+Measurement method, run procedure and CSV columns: `docs/member_a_plan.md` (section 2.6.3) and contract decision C5.
 
 | Scenario | Virtual Meters | Kafka Partitions | Spark Workers | Target Metrics |
 |---|---:|---:|---:|---|

@@ -13,6 +13,7 @@ Dataflow (matching the WBS architecture diagram):
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 
 from src.common.schemas import (
@@ -134,15 +135,15 @@ def parse_args() -> tuple[PipelineConfig, str]:
     parser = argparse.ArgumentParser(description="Member B: Smart Meter Spark Structured Streaming Pipeline")
     parser.add_argument("--source", choices=["file", "kafka"], default="file")
     parser.add_argument("--input-dir", default="data/sample")
-    parser.add_argument("--kafka-bootstrap", default="kafka:9092")
-    parser.add_argument("--kafka-topic", default="meter-readings")
+    parser.add_argument("--kafka-bootstrap", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:19092"))
+    parser.add_argument("--kafka-topic", default=os.getenv("KAFKA_TOPIC", "meter-readings"))
     parser.add_argument("--kafka-offsets", default="latest")
     parser.add_argument("--metadata", default="data/metadata/meters_metadata.csv")
     parser.add_argument("--profiles", default="data/profiles/load_profiles.json")
     parser.add_argument("--sink", choices=["parquet", "json", "console", "elasticsearch"], default="parquet")
     parser.add_argument("--output-dir", default="output")
     parser.add_argument("--checkpoint-dir", default="checkpoints")
-    parser.add_argument("--es-url", default="http://elasticsearch:9200")
+    parser.add_argument("--es-url", default=os.getenv("ELASTICSEARCH_URL", "http://es01:9200"))
     parser.add_argument("--sample-rate", type=float, default=0.10)
     parser.add_argument("--window-duration", default="5 minutes")
     parser.add_argument("--slide-duration", default="5 minutes")
@@ -150,7 +151,7 @@ def parse_args() -> tuple[PipelineConfig, str]:
     parser.add_argument("--zscore-threshold", type=float, default=3.0)
     parser.add_argument("--anomaly-mode", choices=["rolling", "profile"], default="rolling")
     parser.add_argument("--run-once", action="store_true", help="Process available files and exit cleanly.")
-    parser.add_argument("--master", default="local[2]")
+    parser.add_argument("--master", default=os.getenv("SPARK_MASTER", "local[2]"))
     args = parser.parse_args()
 
     cfg = PipelineConfig(

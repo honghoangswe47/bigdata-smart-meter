@@ -31,7 +31,7 @@ class PipelineConfig:
     source_mode: str = os.getenv("SOURCE_MODE", "file")
     input_dir: str = os.getenv("INPUT_DIR", "data/sample")
     max_files_per_trigger: int = int(os.getenv("MAX_FILES_PER_TRIGGER", "1"))
-    kafka_bootstrap_servers: str = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
+    kafka_bootstrap_servers: str = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:19092")
     kafka_topic: str = os.getenv("KAFKA_TOPIC", KAFKA_TOPIC)
     kafka_starting_offsets: str = os.getenv("KAFKA_STARTING_OFFSETS", "latest")
 
@@ -57,7 +57,7 @@ class PipelineConfig:
     sink_mode: str = os.getenv("SINK_MODE", "parquet")  # "parquet", "json", "console", "elasticsearch"
     output_dir: str = os.getenv("OUTPUT_DIR", "output")
     checkpoint_dir: str = os.getenv("CHECKPOINT_DIR", "checkpoints")
-    elasticsearch_url: str = os.getenv("ELASTICSEARCH_URL", "http://elasticsearch:9200")
+    elasticsearch_url: str = os.getenv("ELASTICSEARCH_URL", "http://es01:9200")
     trigger_interval: str = os.getenv("TRIGGER_INTERVAL", "5 seconds")
     run_once: bool = False
 

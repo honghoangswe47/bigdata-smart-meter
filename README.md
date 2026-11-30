@@ -1,105 +1,123 @@
-# Smart Electricity Meter Real-Time Big Data Analytics (Member B — Stream Analytics)
+# Real-time Big Data Analytics for IoT Smart Electricity Meters
 
-Local workspace for **Member B (Stream Analytics)** of the Big Data Mini-project (*Topic #6: Real-time big data analytics for IoT smart electricity meters*), designed to run and test independently offline and integrate cleanly with **Member A (Platform & Ingestion)** via two fixed interfaces: Kafka topic `meter-readings` and Elasticsearch/Parquet outputs.
+Mini-project, topic #6. A simulator streams readings from thousands of virtual meters into Kafka;
+Spark Structured Streaming filters, samples, enriches and analyses them; Elasticsearch and Kibana
+show the results live; Parquet keeps the history. Everything runs in **one Docker Compose stack**
+on macOS (Apple Silicon) and Windows (Docker Desktop + WSL 2).
 
----
+```mermaid
+flowchart LR
+  sim["Meter simulator<br/>(tools container)"] -->|"meter-readings<br/>key = meter_id"| kafka[("Kafka 4.3<br/>KRaft")]
+  kafka --> spark["Spark 3.5.9 Structured Streaming<br/>filter · sample · join · windows · anomalies"]
+  meta[("meters_metadata.csv<br/>load_profiles.json")] --> spark
+  spark --> es[("Elasticsearch 9.5<br/>1 or 3 nodes")]
+  spark --> pq[("Parquet<br/>output/")]
+  es --> kibana["Kibana 9.5<br/>4 dashboards"]
+```
 
-## WBS Coverage (Member B)
+The two halves meet at two fixed interfaces, described in [docs/interface_contract.md](docs/interface_contract.md):
+the Kafka topic `meter-readings` (input) and the Elasticsearch indices / Parquet datasets (output).
 
-| WBS ID | Task | Implementation |
+| Owner | Area | Where |
 |---|---|---|
-| **2.1.1** | Requirements (3–4 analytics questions) | `docs/requirements.md` |
-| **2.1.3** | Reference dataset & load profiles | `src/profiles/derive_profiles.py` → `data/profiles/load_profiles.json`, `data/metadata/meters_metadata.csv` |
-| **2.4.1** | Spark ingest, parse, validate & filter bad readings | `src/spark_jobs/ingest_filter.py` |
-| **2.4.2** | Stream sampling (hash-by-meter & reservoir) | `src/spark_jobs/sampling.py` |
-| **2.4.3** | Watermarked windowed aggregates (per meter & district) | `src/spark_jobs/windowed_aggregates.py` |
-| **2.4.4** | Stream-static broadcast join with meter metadata | `src/spark_jobs/enrichment.py` |
-| **2.4.5** | Real-time anomaly detection (rolling z-score + thresholds) | `src/spark_jobs/anomaly_detection.py` |
-| **2.6.1** | Functional & performance test plan | `docs/test_plan.md` |
-| **2.6.2** | Functional tests of every analytics stage | `tests/test_logic_unit.py`, `tests/test_spark_functional.py` |
-| **2.6.4** | Performance results median aggregation & charts | `src/analysis/analyze_results.py` |
+| Member A — Platform & Ingestion | Compose stack, simulator, Kafka producer, ES/Parquet sinks, Kibana, performance runs | `compose.yaml`, `.env`, `config/`, `docker/`, `scripts/`, `src/ingestion/` (to do), `kibana/` (to do), `perf/` (to do) |
+| Member B — Stream Analytics | Spark jobs, profiles, functional tests, results analysis | `src/spark_jobs/`, `src/common/`, `src/profiles/`, `src/harness/`, `src/analysis/`, `tests/` |
+
+Plans and reviews: [Member A plan](docs/member_a_plan.md) · [Member B evaluation](docs/member_b_evaluation.md) ·
+[WBS](docs/Big%20Data%20Mini-project%20&%20Seminar%20—%2030-day%20WBS.md) · [Requirements](docs/requirements.md) · [Test plan](docs/test_plan.md)
 
 ---
 
-## Quickstart 1 — Run Immediately on Local Python (No Docker/Java Needed)
+## Quickstart
 
-### 1. Generate load profiles, meter metadata, and local mock stream
-```powershell
-python -m src.profiles.derive_profiles --generate-default --num-meters 1000
-python -m src.harness.mock_stream_generator --stream-dir data/sample --num-meters 100 --num-batches 6 --step-minutes 2
-```
+Prerequisites: Docker Desktop with **at least 8 GB memory for Docker** (10–12 GB for the 3-node
+Elasticsearch cluster). Full per-OS setup: [docs/stack_setup.md](docs/stack_setup.md).
 
-To re-derive profiles directly from a downloaded raw dataset (place in `data/raw/`):
-```powershell
-# UCI Individual Household Electric Power Consumption
-python -m src.profiles.derive_profiles --uci-file data/raw/household_power_consumption.txt
-
-# Or Kaggle Smart Meters in London (half-hourly CSV)
-python -m src.profiles.derive_profiles --london-file data/raw/halfhourly_dataset.csv
-```
-
-### 2. Run pure-Python unit tests
-```powershell
-python -m unittest discover -s tests -v
-```
-*(PySpark tests skip automatically until run inside Docker.)*
-
----
-
-## Quickstart 2 — Run Full PySpark Structured Streaming & Tests in Docker
-
-After installing **Docker Desktop**:
-
-```powershell
-# 1. Build Member B's lightweight Spark 3.5.3 image (2 GB RAM cap)
-docker compose -f docker/docker-compose.member-b.yml build
-
-# 2. Run ALL unit + WBS 2.6.2 PySpark functional tests (including E2E Structured Streaming)
-docker compose -f docker/docker-compose.member-b.yml run --rm spark-dev pytest -v
-
-# 3. Run the full streaming pipeline once on local mock data -> output/ (Parquet)
-docker compose -f docker/docker-compose.member-b.yml run --rm spark-dev `
-  /opt/spark/bin/spark-submit src/spark_jobs/pipeline.py `
-  --source file --input-dir data/sample --sink parquet --run-once
-```
-
----
-
-## Integrating with Member A's Kafka & Elasticsearch Stack
-
-See `docs/interface_contract.md` for exact schemas. When Member A's Docker network (`kafka:9092`, `elasticsearch:9200`) is running:
+### 1. Start the stack (one command)
 
 ```bash
-spark-submit \
-  --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3 \
-  src/spark_jobs/pipeline.py \
-  --source kafka \
-  --kafka-bootstrap kafka:9092 \
-  --kafka-topic meter-readings \
-  --sink elasticsearch \
-  --es-url http://elasticsearch:9200 \
-  --anomaly-mode rolling
+docker compose up -d
 ```
+
+This starts Kafka, creates the `meter-readings` topic, and starts the Spark master and worker,
+Elasticsearch and Kibana. Check that every service is up:
+
+```bash
+docker compose run --rm tools python scripts/check_stack.py
+```
+
+### 2. Run the analytics pipeline on the cluster
+
+```bash
+docker compose exec spark-master bash scripts/run_pipeline.sh
+```
+
+It reads `meter-readings` from Kafka and writes the six output indices to Elasticsearch. It keeps
+running until you press Ctrl+C. Add `--kafka-offsets earliest --run-once` to process what is in the topic and stop.
+
+### 3. Send readings
+
+Until the meter simulator (WBS 2.3.1) lands, replay Member B's mock stream into Kafka. It already
+contains invalid records, anomalies and late events:
+
+```bash
+docker compose run --rm tools python scripts/replay_mock_to_kafka.py --num-meters 200 --num-batches 10
+```
+
+Then open Kibana at http://localhost:5601, or count documents again with `check_stack.py`.
+
+### 4. Run the tests (WBS 2.6.2)
+
+```bash
+docker compose run --rm spark-test
+```
+
+This runs all 19 unit and PySpark functional tests in local mode inside the Spark image.
+The pure-Python tests also run without Docker: `python -m unittest discover -s tests`.
 
 ---
 
-## Analyzing Performance Runs (WBS 2.6.4)
+## Member B workflows (offline, no Kafka needed)
 
-Once Member A provides the benchmark CSV (3 repeats per scenario):
-```powershell
-python -m src.analysis.analyze_results --input-csv path\to\benchmarks.csv --output-dir output\analysis
+```bash
+# WBS 2.1.3: load profiles + meter metadata (re-derive from a raw dataset with --uci-file / --london-file)
+python -m src.profiles.derive_profiles --generate-default --num-meters 1000
+
+# Local mock stream as JSONL files
+python -m src.harness.mock_stream_generator --stream-dir data/sample --num-meters 100 --num-batches 6 --step-minutes 2
+
+# Full pipeline once on the file stream -> Parquet in output/
+docker compose run --rm spark-test python3 src/spark_jobs/pipeline.py --source file --input-dir data/sample --sink parquet --run-once
+
+# WBS 2.6.4: analyse a benchmark CSV (3 repeats per scenario -> medians, table, charts)
+python -m src.analysis.analyze_results --input-csv perf/results/benchmarks.csv --output-dir output/analysis
 ```
-Generates `summary.json`, `results_table.md`, `throughput_by_scenario.png`, and `latency_and_lag.png`.
 
----
+## Useful addresses
 
-## Publishing to GitHub Later
+| Service | From your laptop | From containers |
+|---|---|---|
+| Kafka | `localhost:9092` | `kafka:19092` |
+| Spark master UI / job UI | http://localhost:8080 / http://localhost:4040 | `spark://spark-master:7077` |
+| Elasticsearch | http://localhost:9200 | `http://es01:9200` |
+| Kibana | http://localhost:5601 | — |
 
-When you are ready to push this local repository to GitHub:
-```powershell
-git status
-gh repo create bigdata-smart-meter --private --source=. --remote=origin --push
-# Or connect an existing shared team repository:
-# git remote add origin https://github.com/<owner>/<repo>.git
-# git push -u origin main
+Everyday commands, cluster mode for the seminar demo, memory budget and troubleshooting:
+[docs/stack_setup.md](docs/stack_setup.md).
+
+## Repository layout
+
+```
+compose.yaml, .env        one-command stack (Kafka, Spark master/worker, ES 1 or 3 nodes, Kibana, tools, spark-test)
+config/                   per-node Elasticsearch settings (single / cluster)
+docker/spark/             Spark image = apache/spark 3.5.9 + requirements.txt (master, workers, tests)
+docker/tools/             Python 3.12 tools image (simulator, producer, checks, perf harness)
+scripts/                  check_stack, smoke test, submit.sh, run_pipeline.sh, replay_mock_to_kafka
+src/common/               shared schemas, index names, validation and anomaly rules
+src/spark_jobs/           WBS 2.4.1–2.4.5 Spark jobs + sinks + pipeline entry point
+src/profiles/ harness/    WBS 2.1.3 load profiles; offline mock stream
+src/analysis/             WBS 2.6.4 benchmark analysis
+data/                     meters_metadata.csv, load_profiles.json (raw datasets go in data/raw/, not committed)
+tests/                    unit + PySpark functional tests
+docs/                     WBS, requirements, interface contract, test plan, plans and reviews
 ```

@@ -1,0 +1,8 @@
+# Keep Linux line endings for everything that runs inside containers,
+# even when the repo is cloned on Windows.
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.env text eol=lf
+*.yaml text eol=lf
+Dockerfile text eol=lf
