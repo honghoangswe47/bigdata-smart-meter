@@ -46,6 +46,28 @@ The seminar is already finished and is out of scope for this plan.
 If a day slips, cut scope in this order: dashboard polish, then scenario S5 (keep S1–S4), then the
 reservoir-sampling extras. Never cut the 3 repeats per scenario.
 
+## Post-merge live check (30/11, both branches merged)
+
+The run used 1,000 simulated meters at the default 10 s interval for 4 minutes. The pipeline and
+the simulator used the same `READING_INTERVAL_SECONDS`, and the pipeline started fresh.
+45/45 tests pass on the merged branch.
+
+| Check | Result |
+|---|---|
+| Delivery | 24,880 sent → 24,229 enriched + 263 invalid. The gap is mostly the 233 "late" readings, which reuse an earlier timestamp and so overwrite that reading's `_id` (see 3 below). |
+| Latency (C2) | Now measurable: p50 6.6 s, p95 9.2 s at 100 msg/s. The 5 s trigger dominates; try `TRIGGER_INTERVAL=1 seconds` in the perf campaign. |
+| Duplicates | 0 duplicate window ids |
+| Voltage alerts | sag 95 of 97 injected, swell 107 of 110 |
+| kWh alerts | spike 280 vs 109 injected, zero drop 200 vs 139, consumption drop 118 vs 0. Too many false positives on simulator data. B's 92 % precision was measured on the mock stream, which has less noise. |
+| Missing readings | 3 alerts vs 120 injected: only windows the watermark had closed within the 4 minutes |
+
+Follow-ups before the perf campaign:
+
+1. **Simulator (A).** `max(0, gauss(mean, std))` produces natural zero readings (about 0.4 % of draws), which the detector correctly reports as zero drops. Use a distribution that never reaches zero (for example lognormal, matched to the same mean and std).
+2. **Detector (B).** Readings that raise an alert are left out of the rolling history. After a real level shift (for example a new EV charger), or a run with the wrong interval, the baseline never catches up and every reading alerts. Re-baseline after N consecutive alerts, or keep a clipped value in the history. Seen on 30/11 after a mismatched-interval run: 8,128 spike alerts in 24k readings.
+3. **Simulator (A).** A "late" reading should keep its true timestamp and only be sent late. It should not reuse the timestamp of an earlier reading, which would collide with that reading's `_id`.
+4. **Ops.** Always pass one `READING_INTERVAL_SECONDS` to both sides. `perf/run_scenario.sh` does this; a manual `--interval-seconds` on the simulator alone does not. When deleting indices, name them, and add `?ignore_unavailable=true`; Elasticsearch rejects wildcard deletes.
+
 ## Specs for the remaining build work
 
 ### 2.3.1 / 2.3.2 Simulator and producer: `src/ingestion/simulator.py`
