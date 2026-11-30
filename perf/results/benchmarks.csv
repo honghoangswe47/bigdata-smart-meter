@@ -1,0 +1,1 @@
+scenario,num_meters,partitions,workers,repeat,throughput_msg_s,e2e_latency_ms,consumer_lag,cpu_pct,mem_mb,e2e_latency_p95_ms,consumer_lag_max,spark_to_es_p50_ms,sim_rate_msg_s,batches,latency_source,run_id
