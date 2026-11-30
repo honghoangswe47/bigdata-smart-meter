@@ -261,6 +261,154 @@ class TestSparkFunctional(unittest.TestCase):
                 with self.subTest(dataset=dataset):
                     self.assertGreater(self.spark.read.parquet(str(out_dir / dataset)).count(), 0)
 
+    # ---- helpers for file-stream runs -------------------------------------------------
+
+    def _run_file_pipeline(self, tmp_path: Path, batches: list[list[str]], **cfg_overrides):
+        """Write one JSONL file per micro-batch and run the pipeline once (availableNow)."""
+        from src.profiles.derive_profiles import build_default_profiles, generate_meter_metadata
+        from src.spark_jobs.config import PipelineConfig
+        from src.spark_jobs.pipeline import run_pipeline
+
+        prof_path = tmp_path / "load_profiles.json"
+        prof_path.write_text(json.dumps(build_default_profiles()), encoding="utf-8")
+        meta_path = tmp_path / "meters_metadata.csv"
+        generate_meter_metadata(meta_path, num_meters=cfg_overrides.pop("num_meta", 200), seed=42)
+        in_dir = tmp_path / "in"
+        in_dir.mkdir()
+        for idx, lines in enumerate(batches):
+            (in_dir / f"batch_{idx:03d}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        anomaly_mode = cfg_overrides.pop("anomaly_mode", "rolling")
+        cfg = PipelineConfig(
+            master="local[2]",
+            shuffle_partitions=2,
+            source_mode="file",
+            input_dir=str(in_dir),
+            max_files_per_trigger=1,
+            metadata_path=str(meta_path),
+            profiles_path=str(prof_path),
+            sink_mode="parquet",
+            output_dir=str(tmp_path / "out"),
+            checkpoint_dir=str(tmp_path / "chk"),
+            run_once=True,
+            **cfg_overrides,
+        )
+        run_pipeline(cfg, anomaly_mode=anomaly_mode, spark=self.spark)
+        return tmp_path / "out"
+
+    @staticmethod
+    def _reading(meter: str, ts: str, kwh: float, voltage: float = 240.0, district: str = "D1") -> str:
+        return json.dumps({"meter_id": meter, "timestamp": ts, "kWh": kwh, "voltage": voltage, "district": district})
+
+    # ---- C2: kafka_timestamp -------------------------------------------------------------
+
+    def test_c2_kafka_timestamp_column_passthrough(self) -> None:
+        from src.spark_jobs.ingest_filter import parse_and_validate
+
+        sent = datetime(2026, 11, 20, 19, 0, 1)
+        raw_df = self.spark.createDataFrame(
+            [(self._reading("MTR-00001", "2026-11-20T19:00:00Z", 0.02), sent), ('{"broken"', sent)],
+            "raw_value string, kafka_timestamp timestamp",
+        )
+        valid_df, invalid_df = parse_and_validate(raw_df)
+        self.assertIn("kafka_timestamp", valid_df.columns)
+        self.assertIn("kafka_timestamp", invalid_df.columns)
+        self.assertEqual(valid_df.collect()[0]["kafka_timestamp"], sent)
+        self.assertEqual(invalid_df.collect()[0]["kafka_timestamp"], sent)
+
+        # File source / tests without the column: present and null
+        valid_nokafka, _ = parse_and_validate(
+            self.spark.createDataFrame([(self._reading("MTR-00001", "2026-11-20T19:00:00Z", 0.02),)], ["raw_value"])
+        )
+        self.assertIsNone(valid_nokafka.collect()[0]["kafka_timestamp"])
+        self.assertEqual(dict(valid_nokafka.dtypes)["kafka_timestamp"], "timestamp")
+
+    # ---- FT-05: late events beyond the watermark -------------------------------------------
+
+    def test_ft05_late_events_dropped_after_watermark_in_streaming(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            batches = [
+                [self._reading("MTR-00001", "2026-11-20T19:00:00Z", 1.0), self._reading("MTR-00001", "2026-11-20T19:02:00Z", 2.0)],
+                # Advances the watermark to 19:08 - 2 min = 19:06, closing [19:00, 19:05)
+                [self._reading("MTR-00001", "2026-11-20T19:08:00Z", 4.0)],
+                # 19:03 is behind the watermark: must be dropped, not added to [19:00, 19:05)
+                [self._reading("MTR-00001", "2026-11-20T19:03:00Z", 100.0), self._reading("MTR-00001", "2026-11-20T19:20:00Z", 1.0)],
+            ]
+            out = self._run_file_pipeline(
+                Path(tmp), batches, outputs=("meter_windows",), interval_seconds=60.0
+            )
+            rows = self.spark.read.parquet(str(out / "meter-window-aggregates")).collect()
+            first = [r for r in rows if r["window_start"] == datetime(2026, 11, 20, 19, 0)]
+            self.assertEqual(len(first), 1)
+            self.assertAlmostEqual(first[0]["total_kwh"], 3.0)
+            self.assertEqual(first[0]["reading_count"], 2)
+            # --outputs: only the selected dataset was written
+            self.assertEqual(sorted(p.name for p in out.iterdir()), ["meter-window-aggregates"])
+
+    # ---- FT-06: false positives on a normal-only stream ----------------------------------
+
+    def test_ft06_low_false_positive_rate_on_normal_stream(self) -> None:
+        import random
+
+        from src.harness.mock_stream_generator import generate_batch_lines, load_meters
+        from src.profiles.derive_profiles import build_default_profiles, generate_meter_metadata
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            meta = tmp_path / "meta_gen.csv"
+            generate_meter_metadata(meta, num_meters=150, seed=42)
+            meters = load_meters(meta)
+            profiles = build_default_profiles()
+            rng = random.Random(11)
+            t0 = datetime(2026, 11, 20, 19, 0, tzinfo=timezone.utc)
+            batches = [
+                generate_batch_lines(
+                    meters, profiles, t0 + timedelta(minutes=i), rng,
+                    invalid_rate=0.0, anomaly_rate=0.0, late_rate=0.0, interval_seconds=60,
+                )[0]
+                for i in range(14)
+            ]
+            readings = sum(len(b) for b in batches)
+            out = self._run_file_pipeline(
+                tmp_path, batches, num_meta=150, outputs=("anomalies",), interval_seconds=60.0
+            )
+            alerts_dir = out / "meter-anomaly-alerts"
+            alerts = self.spark.read.parquet(str(alerts_dir)).collect() if alerts_dir.exists() else []
+            missing_dir = out / "meter-anomaly-alerts-missing"
+            missing = (
+                self.spark.read.parquet(str(missing_dir)).count()
+                if missing_dir.exists() and any(missing_dir.glob("*.parquet"))
+                else 0
+            )
+            # Stated bound (docs/test_plan.md FT-06): < 1 % of normal readings raise any alert,
+            # and a complete stream raises no missing-readings alert.
+            self.assertLess(len(alerts) / readings, 0.01, f"{len(alerts)} alerts on {readings} normal readings")
+            self.assertEqual(missing, 0)
+
+    # ---- Missing readings (WBS scope) --------------------------------------------------------
+
+    def test_missing_readings_detection(self) -> None:
+        from src.spark_jobs.anomaly_detection import detect_missing_readings
+
+        t0 = datetime(2026, 11, 20, 19, 0)
+        rows = []
+        for minute in range(5):
+            rows.append(("MTR-00001", t0 + timedelta(minutes=minute), 0.02, 240.0, "D1", "residential"))
+            if minute != 2:  # gap in the middle -> alert
+                rows.append(("MTR-00002", t0 + timedelta(minutes=minute), 0.02, 240.0, "D1", "residential"))
+            if minute >= 2:  # meter starts mid-window -> partial window, not judged
+                rows.append(("MTR-00003", t0 + timedelta(minutes=minute), 0.02, 240.0, "D2", "commercial"))
+        df = self.spark.createDataFrame(rows, ["meter_id", "event_time", "kwh", "voltage", "district", "customer_type"])
+
+        alerts = detect_missing_readings(df, interval_seconds=60, window_duration="5 minutes").collect()
+        self.assertEqual([a["meter_id"] for a in alerts], ["MTR-00002"])
+        self.assertEqual(alerts[0]["anomaly_type"], "missing_readings")
+        self.assertEqual(alerts[0]["reason"], "4 of 5 expected readings in window")
+        self.assertEqual(alerts[0]["event_time"], t0)
+        self.assertIn("kafka_timestamp", alerts[0].asDict())
+
+        # Hourly readings in a 5-minute window: nothing to judge, no alerts
+        self.assertEqual(detect_missing_readings(df, interval_seconds=3600, window_duration="5 minutes").count(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
