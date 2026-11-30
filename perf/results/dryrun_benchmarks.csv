@@ -1,0 +1,2 @@
+scenario,num_meters,partitions,workers,repeat,throughput_msg_s,e2e_latency_ms,consumer_lag,cpu_pct,mem_mb,e2e_latency_p95_ms,consumer_lag_max,spark_to_es_p50_ms,sim_rate_msg_s,batches,latency_source,run_id,note
+S1_baseline,1000,3,1,1,993.99,nan,5870.0,66.02,1674.78,nan,5980,787.24,994.7,24,unavailable (no kafka_timestamp; Spark->ES only),S1_baseline-r1-20261130T101651Z,"DRY RUN 30/11: 60 s warm-up + 120 s measured; before merging B (no kafka_timestamp so latency nan); lag steady ~5.7-6k = one 5 s trigger of backlog"
