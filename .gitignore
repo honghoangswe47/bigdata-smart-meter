@@ -18,6 +18,8 @@ output/
 # Generated mock streams and perf run artifacts (perf/results/benchmarks.csv IS committed)
 data/sample/
 perf/results/*/
+perf/ground_truth/*
+!perf/ground_truth/.gitkeep
 
 # Raw downloaded datasets (too large for Git)
 data/raw/*

@@ -33,6 +33,7 @@ x-spark-env: &spark-env
   KAFKA_BOOTSTRAP_SERVERS: kafka:19092
   KAFKA_TOPIC: ${KAFKA_TOPIC}
   ELASTICSEARCH_URL: http://es01:9200
+  READING_INTERVAL_SECONDS: ${READING_INTERVAL_SECONDS}
   SPARK_LOG_LEVEL: WARN
 
 x-es-common: &es-common
@@ -188,6 +189,7 @@ services:
       KAFKA_BOOTSTRAP: kafka:19092
       KAFKA_TOPIC: ${KAFKA_TOPIC}
       ES_URL: http://es01:9200
+      READING_INTERVAL_SECONDS: ${READING_INTERVAL_SECONDS}
     volumes:
       - .:/opt/app
     working_dir: /opt/app
