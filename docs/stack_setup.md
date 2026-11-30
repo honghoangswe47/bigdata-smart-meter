@@ -83,6 +83,21 @@ Extra arguments are passed to `src/spark_jobs/pipeline.py` (`--sink parquet`, `-
 `--window-duration "1 minute"`, ...). Checkpoints go to `checkpoints/cluster/`; delete that folder
 to re-read the topic from scratch.
 
+## 4b. Simulator, Elasticsearch setup and dashboards
+
+| Task | Command |
+|---|---|
+| Simulate 1,000 meters for 10 min | `docker compose run --rm tools python -m src.ingestion.simulator --num-meters 1000 --duration 600` |
+| 10,000 meters at 1 msg/s each | `... -m src.ingestion.simulator --num-meters 10000 --metadata data/metadata/meters_metadata_10k.csv --interval-seconds 1 --processes 2 --duration 600` |
+| Demo a full day in 24 minutes | `... -m src.ingestion.simulator --num-meters 500 --interval-seconds 900 --time-scale 60 --duration 1440` |
+| Check every meter stays in one partition | `docker compose run --rm tools python scripts/check_partition_keys.py` |
+| Index templates + `indexed_at` ingest pipeline | `docker compose run --rm tools python scripts/setup_es.py` (`--recreate` also deletes the project indices). `run_pipeline.sh` runs it automatically. |
+| Import dashboards on a fresh stack | `docker compose run --rm tools python scripts/setup_kibana.py --from-file` |
+| Rebuild dashboards after editing `setup_kibana.py` | `docker compose run --rm tools python scripts/setup_kibana.py` (re-exports `kibana/saved_objects.ndjson`) |
+
+`READING_INTERVAL_SECONDS` in `.env` (decision C1) is read by both the simulator and the pipeline;
+keep them equal. The simulator's ground-truth files land in `perf/ground_truth/`.
+
 ## 5. Optional: switch to the 3-node Elasticsearch cluster
 
 Set **one line in `.env`**: `COMPOSE_PROFILES=single` (1 node) or `COMPOSE_PROFILES=cluster` (es01–es03).
@@ -123,19 +138,24 @@ docker compose start es02
 | Wipe everything, including Elasticsearch data | `docker compose down -v` |
 | Rebuild images after changing requirements | `docker compose build` |
 
-## 8. Memory budget
+## 8. Memory budget (WBS 2.2.2, measured 30/11/2026)
 
-| Service | Approx. memory |
-|---|---|
-| Kafka | 0.8 GB |
-| Spark master + 1 worker (+1 more for S4/S5) | 2.5–3 GB (+2 GB) |
-| Elasticsearch single / cluster | 2 GB / 3 × 1.5 GB |
-| Kibana | 1–1.2 GB |
-| **Total** | **about 7 GB single, 9.5 GB cluster, +2 GB with a second worker** |
+Measured with `docker stats` on the M4 Pro (Docker Desktop 15.6 GB, 12 CPUs), single mode,
+1 worker, while the pipeline processed 500 meters at 10 s intervals with `--sink both`:
 
-Limits live in `.env` (`SPARK_WORKER_MEMORY`, `ES01_MEM_LIMIT`, `ES_CLUSTER_MEM_LIMIT`, `KIBANA_NODE_HEAP_MB`).
-If one laptop cannot fit everything, follow the WBS risk plan: Kafka + Spark on one laptop,
-Elasticsearch + Kibana on the other.
+| Service | Idle | Under load |
+|---|---|---|
+| Kafka | 0.4 GB | 0.7 GB |
+| Spark master (driver runs here) | 0.2 GB | 1.8 GB |
+| Spark worker (×1; +about 2 GB per extra worker) | 0.2 GB | 1.9 GB |
+| Elasticsearch single (limit 2 GB) | 1.6 GB | 1.7 GB |
+| Kibana | 1.2 GB | 1.2 GB |
+| **Total** | **3.6 GB** | **about 7.3 GB** |
+
+Plan on 8 GB for Docker in single mode, 10 GB with 2 workers (S4/S5) and 12 GB for the 3-node
+cluster. The perf harness stops Kibana during runs (−1.2 GB). Limits live in `.env`
+(`SPARK_WORKER_MEMORY`, `ES01_MEM_LIMIT`, `ES_CLUSTER_MEM_LIMIT`, `KIBANA_NODE_HEAP_MB`). If one
+laptop cannot fit everything, split the stack: Kafka + Spark on one laptop, Elasticsearch + Kibana on the other.
 
 ## 9. Troubleshooting
 
@@ -146,6 +166,7 @@ Elasticsearch + Kibana on the other.
 | Windows: `$'\r': command not found` | Windows line endings. `git add --renormalize .` and commit, or re-clone. |
 | Spark: `Failed to find data source: kafka` or `es` | Submit through `scripts/submit.sh`, which adds the connectors. |
 | Spark: `unresolved dependency: org.elasticsearch#thirdparty` or `Multiple ES-Hadoop versions detected` | The 9.x connector POM lists internal modules; `submit.sh` excludes them with `SPARK_EXCLUDE_PACKAGES` from `.env`. Keep that line. |
+| Kibana import fails with `Cannot read properties of undefined (reading 'layers')` | Hand-written Lens objects have no migration version, so an import migrates them from 7.x. `setup_kibana.py` creates them with `_bulk_create` instead and exports Kibana's versioned file; import only that exported file. |
 | Spark: `NoSuchMethodError ... RowEncoder$.apply` when writing to ES | ES-Hadoop 9.x's streaming sink does not work on Spark 3.5. Write with `foreachBatch` + `batch_df.write.format("es")`, as `scripts/smoke_stream.py` does. |
 | Spark tests are `SKIPPED` | PySpark is not on `PYTHONPATH`; use `docker compose run --rm spark-test`, not the host Python. |
 | A laptop script can't reach Kafka | From the laptop use `localhost:9092`; `kafka:19092` only works inside containers. |

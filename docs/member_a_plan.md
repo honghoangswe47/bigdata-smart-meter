@@ -2,26 +2,25 @@
 
 Written 30/11/2026, day 19 of the 30-day window. Submission target 11/12.
 
-## Where things stand
+## Where things stand (updated 30/11/2026, evening)
 
-The integration path works. On 30/11 the merged stack ran end to end on the M4 Pro: Member B's mock
-readings went into Kafka (`replay_mock_to_kafka.py`), B's pipeline ran on the Spark cluster, and the
-result landed in Elasticsearch. 2,000 readings were sent; 1,955 were valid and 45 were invalid, and
-all six output indices were filled. All 19 tests pass on the stack's Spark 3.5.9 image.
-Gate 25/11 ("a reading travels from simulator to Elasticsearch") is met for the platform. The
-simulator itself does not exist yet; a replay script stands in for it.
+The platform half is built and runs end to end on the M4 Pro (Docker 15.6 GB, 12 CPUs): the
+simulator writes to Kafka, the pipeline runs on the Spark cluster, Elasticsearch receives idempotent
+writes and Parquet the history, and the 4 Kibana dashboards are live. Branch `feat/member-a-platform`
+is not merged yet. The full performance campaign waits for the merge with Member B's branch, which
+adds `kafka_timestamp` (latency) and the per-interval kWh scaling (C1).
 
-| WBS | Task | Status | What is left |
+| WBS | Task | Status | Evidence / what is left |
 |---|---|---|---|
-| 2.1.2 | Architecture + message schema | Mostly done. B wrote `docs/interface_contract.md`. | Agree decisions C1–C6 in the contract. Add the diagram to the report. |
-| 2.2.1 | Docker Compose stack | **Done 30/11.** Merged into this repo. Adds topic init, test runner, worker scaling, and the fixed ES connector. | — |
-| 2.2.2 | Resource check, low-memory profile | **Partial.** Docker on this Mac has only **5.8 GB**. The full stack needs about 7 GB, so the run left Kibana out. | Raise Docker memory to 12 GB. Run `docker compose up -d` with Kibana. Repeat on the partner's Windows laptop. |
-| 2.3.1 | Meter simulator | Not started. `scripts/replay_mock_to_kafka.py` stands in for it. | Build `src/ingestion/simulator.py` (spec below). |
-| 2.3.2 | Kafka producer, partitioned by meter_id | Not started | Part of the simulator. |
-| 2.4.6 | Sinks to ES and Parquet | B wrote an HTTP bulk sink. It sets no document ids and writes no Parquet history in ES mode. | Make the sink idempotent and add the `both` mode (spec below). |
-| 2.5.1 | Index mappings + 4 Kibana dashboards | Not started. Indices use dynamic mapping, so ids and districts are `text`. | Add templates, an ingest pipeline and dashboards as code. |
-| 2.6.1 | Test plan | Done (S1–S5 in `docs/test_plan.md`) | Add the measurement method (below). |
-| 2.6.3 | Perf runs, 3 repeats, charts | Not started. Planned 30/11–3/12. | Build the harness, then run 15 runs. |
+| 2.1.2 | Architecture + message schema | **Done 30/11** | Contract in `docs/interface_contract.md`; B confirmed C1–C6. Diagram goes into the report. |
+| 2.2.1 | Docker Compose stack | **Done 30/11** | `docker compose up -d` + `check_stack.py`: Kafka, topic, Spark, Elasticsearch, Kibana all PASS. |
+| 2.2.2 | Resource check, low-memory profile | **Done on the Mac 30/11** | Measured about 7.3 GB under load, 3.6 GB idle (`docs/stack_setup.md` §8). Still to do: repeat on the partner's Windows laptop. |
+| 2.3.1 | Meter simulator | **Done 30/11** | `src/ingestion/simulator.py`, 14 unit tests. 1,000 meters at 1 s: 994.7 msg/s (target 1,000), 150,231 sent, 0 undelivered. 10,000 meters with 2 processes: about 9,930 msg/s. Ground truth per run in `perf/ground_truth/`. |
+| 2.3.2 | Kafka producer, keyed by meter_id | **Done 30/11** | murmur2 partitioner; `check_partition_keys.py`: 1,000 keys, each in exactly one partition (49k/53k/49k messages over 3 partitions). |
+| 2.4.6 | Sinks to ES and Parquet | **Done 30/11** | ES-Hadoop batch writes in `foreachBatch` with deterministic ids, `--sink both`, `scripts/setup_es.py` (templates, `indexed_at` pipeline). Six-minute continuous run: 20,089 readings, 1,495 meter windows, 20 district windows, **0 duplicate ids** although windows were re-emitted up to 24 times. |
+| 2.5.1 | Index mappings + 4 Kibana dashboards | **Done 30/11** | Live load, Top consumers, Anomalies, Load by district & daily profile. `kibana/saved_objects.ndjson` re-imports into an empty Kibana (`setup_kibana.py --from-file`) and renders with data. |
+| 2.6.1 | Test plan | Done | Measurement method below. |
+| 2.6.3 | Perf harness + runs | **Harness done 30/11; runs pending** | S1 dry run (60 s + 120 s) → `perf/results/dryrun_benchmarks.csv`: 994 msg/s, lag 5,870 (steady), worker CPU 66 %, 1.7 GB, latency n/a before the merge. Left: merge B's branch, then S1–S5 × 3 into `perf/results/benchmarks.csv`. |
 | 2.7.1 / 2.7.3 / 2.7.4 | Report chapters, cleanup, video | — | Scheduled below. |
 
 ## Schedule (compressed)
@@ -33,11 +32,11 @@ The seminar is already finished and is out of scope for this plan.
 | Date | Member A work | Done when | Hand-off |
 |---|---|---|---|
 | **Mon 30/11** | ✅ Merge stack, verify end to end. Raise Docker memory and start the full stack with Kibana. Send B the evaluation and decisions C1–C6. | `check_stack.py` all PASS, including Kibana | B: answers on C1–C6 |
-| **Tue 1/12** | 2.3.1 + 2.3.2 simulator and producer | 1,000 meters at 1 msg/s per meter for 10 minutes; ground-truth anomaly log written | B: tests the pipeline on simulator data |
-| **Wed 2/12** | 2.4.6 sink: deterministic ids, `--sink both`, ES templates + `indexed_at` ingest pipeline. | Re-running a window does not duplicate it; Parquet history in `output/` | B: has merged C1 + C2 (kWh scaling, `kafka_timestamp`) |
-| **Thu 3/12** | 2.6.3 harness: progress listener, lag monitor, docker-stats sampler, `perf/run_scenario.sh`. Dry run of S1. | One S1 run produces a complete CSV row | — |
-| **Fri 4/12** | 2.6.3 runs: S1–S5 × 3 (about 3 h, Kibana stopped) | `perf/results/benchmarks.csv` with 15 rows | **B: CSV for 2.6.4** (planned 3/12, one day late) |
-| **Sat 5/12** | 2.5.1 Kibana: data views + 4 dashboards, exported to `kibana/`. | `scripts/setup_kibana.py` recreates all dashboards on a fresh stack | B: dashboard screenshots for the slides |
+| **Tue 1/12** | ✅ (done 30/11) 2.3.1 + 2.3.2 simulator and producer | 1,000 meters at 1 msg/s per meter for 10 minutes; ground-truth anomaly log written | B: tests the pipeline on simulator data |
+| **Wed 2/12** | ✅ (done 30/11) 2.4.6 sink: deterministic ids, `--sink both`, ES templates + `indexed_at` ingest pipeline. | Re-running a window does not duplicate it; Parquet history in `output/` | B: has merged C1 + C2 (kWh scaling, `kafka_timestamp`) |
+| **Thu 3/12** | ✅ (done 30/11) 2.6.3 harness: progress listener, lag monitor, docker-stats sampler, `perf/run_scenario.sh`. Dry run of S1. | One S1 run produces a complete CSV row | — |
+| **Fri 4/12** (can move to 1/12) | 2.6.3 runs: merge B's branch, then S1–S5 × 3 (about 2 h, Kibana stopped): `bash perf/run_scenario.sh <scenario> <repeat>` | `perf/results/benchmarks.csv` with 15 rows | **B: CSV for 2.6.4** (planned 3/12, one day late) |
+| **Sat 5/12** | ✅ (done 30/11) 2.5.1 Kibana: data views + 4 dashboards, exported to `kibana/`. | `scripts/setup_kibana.py` recreates all dashboards on a fresh stack | B: dashboard screenshots for the slides |
 | **Sun 6/12** | Sync. Report: architecture + implementation chapters. | Chapter drafts in the shared report | B: results section (2.6.4) |
 | **Mon 7/12** | Performance chapter, using B's analysis. Buffer: re-run any scenario whose 3 repeats disagree. | Chapter draft; no scenario with a run >20 % off its median left unexplained | — |
 | **Tue 8/12** | 2.7.3 cleanup: README, one-command run on a fresh clone, remove dead code. Report final. | Fresh clone: `docker compose up -d` + 3 commands reach the dashboards | — |
@@ -106,7 +105,7 @@ Export them with the saved-objects API to `kibana/saved_objects.ndjson`. The set
 | Metric | How it is measured | Why this way |
 |---|---|---|
 | Throughput (msg/s) | `processedRowsPerSecond` and `numInputRows` from a PySpark `StreamingQueryListener`, for the `meter-readings-enriched` query only. Written to `perf/results/<run>/progress.jsonl`. | Every query reads the topic independently, so read one query consistently. |
-| Consumer lag | Kafka log-end offsets (`AdminClient.list_offsets`) minus the query's `endOffset` per partition, sampled every 5 s. Record the median, and the maximum after warm-up. | **Spark does not commit offsets to a Kafka consumer group**, so `kafka-consumer-groups.sh` shows nothing. |
+| Consumer lag | Kafka log-end offsets minus the query's `endOffset` per partition (`perf/lag_monitor.py`), sampled every 5 s. Record the median, and the maximum after warm-up. | **Spark does not commit offsets to a Kafka consumer group**, so `kafka-consumer-groups.sh` shows nothing. With a 5 s trigger the lag never goes below about rate × 5 s (one trigger of backlog): the S1 dry run held steady at 5.7–6k at 1,000 msg/s. Read **growth**, not the absolute level, as the sign of overload. |
 | End-to-end latency | ES percentiles of `indexed_at − kafka_timestamp` on the enriched index for the run window. Report p50 in `e2e_latency_ms` and add a `e2e_latency_p95_ms` column. | Includes the producer, Kafka, Spark, the sink and the ES refresh. |
 | CPU %, memory MB | `docker stats --no-stream --format json` every 5 s for the Spark worker(s). Mean over the steady state. | Shows whether the bottleneck is Spark CPU or memory. |
 

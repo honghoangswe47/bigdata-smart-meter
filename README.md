@@ -20,7 +20,7 @@ the Kafka topic `meter-readings` (input) and the Elasticsearch indices / Parquet
 
 | Owner | Area | Where |
 |---|---|---|
-| Member A — Platform & Ingestion | Compose stack, simulator, Kafka producer, ES/Parquet sinks, Kibana, performance runs | `compose.yaml`, `.env`, `config/`, `docker/`, `scripts/`, `src/ingestion/` (to do), `kibana/` (to do), `perf/` (to do) |
+| Member A — Platform & Ingestion | Compose stack, simulator, Kafka producer, ES/Parquet sinks, Kibana, performance runs | `compose.yaml`, `.env`, `config/`, `docker/`, `scripts/`, `src/ingestion/`, `src/monitoring/`, `src/spark_jobs/sinks.py`, `kibana/`, `perf/` |
 | Member B — Stream Analytics | Spark jobs, profiles, functional tests, results analysis | `src/spark_jobs/`, `src/common/`, `src/profiles/`, `src/harness/`, `src/analysis/`, `tests/` |
 
 Plans and reviews: [Member A plan](docs/member_a_plan.md) · [Member B evaluation](docs/member_b_evaluation.md) ·
@@ -46,34 +46,61 @@ Elasticsearch and Kibana. Check that every service is up:
 docker compose run --rm tools python scripts/check_stack.py
 ```
 
-### 2. Run the analytics pipeline on the cluster
+### 2. Load the Kibana dashboards (once per fresh stack)
+
+```bash
+docker compose run --rm tools python scripts/setup_kibana.py --from-file
+```
+
+This imports the data views and the 4 dashboards from `kibana/saved_objects.ndjson`:
+**1. Live load**, **2. Top consumers**, **3. Anomalies**, **4. Load by district & daily profile**.
+
+### 3. Run the analytics pipeline on the cluster
 
 ```bash
 docker compose exec spark-master bash scripts/run_pipeline.sh
 ```
 
-It reads `meter-readings` from Kafka and writes the six output indices to Elasticsearch. It keeps
-running until you press Ctrl+C. Add `--kafka-offsets earliest --run-once` to process what is in the topic and stop.
+It creates the Elasticsearch index templates and ingest pipeline (`scripts/setup_es.py`), then reads
+`meter-readings` from Kafka and writes every output to Elasticsearch (live, idempotent) and to Parquet
+under `output/cluster/` (history). It keeps running until you press Ctrl+C.
 
-### 3. Send readings
+### 4. Start the meter simulator
 
-Until the meter simulator (WBS 2.3.1) lands, replay Member B's mock stream into Kafka. It already
-contains invalid records, anomalies and late events:
+In a second terminal:
 
 ```bash
-docker compose run --rm tools python scripts/replay_mock_to_kafka.py --num-meters 200 --num-batches 10
+docker compose run --rm tools python -m src.ingestion.simulator --num-meters 1000 --duration 600
 ```
 
-Then open Kibana at http://localhost:5601, or count documents again with `check_stack.py`.
+Every meter sends one reading per `READING_INTERVAL_SECONDS` (`.env`, default 10 s), keyed by
+`meter_id`, with injected anomalies, missing, invalid and late readings. The injected faults are logged to
+`perf/ground_truth/<run>.csv`. Useful options: `--interval-seconds 1` (1 reading per meter per
+second), `--time-scale 60` (one real second = one simulated minute, which fills the daily-profile chart
+quickly), `--processes 2` (needed for 10,000 meters), `--metadata data/metadata/meters_metadata_10k.csv`.
 
-### 4. Run the tests (WBS 2.6.2)
+Open Kibana at http://localhost:5601 → Dashboards. Offline alternative without the simulator:
+`docker compose run --rm tools python scripts/replay_mock_to_kafka.py` replays Member B's mock stream.
+
+### 5. Run the tests (WBS 2.6.2)
 
 ```bash
 docker compose run --rm spark-test
 ```
 
-This runs all 19 unit and PySpark functional tests in local mode inside the Spark image.
+This runs the unit tests (simulator included) and the PySpark functional tests in local mode inside the Spark image.
 The pure-Python tests also run without Docker: `python -m unittest discover -s tests`.
+
+### 6. Performance runs (WBS 2.6.3)
+
+```bash
+bash perf/run_scenario.sh S1_baseline 1
+```
+
+One run = reset (fresh Spark containers, topic with the scenario's partitions, empty indices) →
+pipeline → simulator at `num_meters` msg/s → 60 s warm-up → 300 s measured → one row appended to
+`perf/results/benchmarks.csv`. Scenarios S1–S5 are in `perf/scenarios.csv`; run each 3 times. Kibana is
+stopped during runs. Method and metrics: [docs/member_a_plan.md](docs/member_a_plan.md) (section 2.6.3).
 
 ---
 
@@ -112,7 +139,11 @@ compose.yaml, .env        one-command stack (Kafka, Spark master/worker, ES 1 or
 config/                   per-node Elasticsearch settings (single / cluster)
 docker/spark/             Spark image = apache/spark 3.5.9 + requirements.txt (master, workers, tests)
 docker/tools/             Python 3.12 tools image (simulator, producer, checks, perf harness)
-scripts/                  check_stack, smoke test, submit.sh, run_pipeline.sh, replay_mock_to_kafka
+scripts/                  check_stack, smoke test, submit.sh, run_pipeline.sh, setup_es, setup_kibana, replay_mock_to_kafka
+src/ingestion/            WBS 2.3.1/2.3.2 meter simulator + Kafka producer
+src/monitoring/           Spark progress listener (perf metrics)
+kibana/                   exported data views + 4 dashboards (saved_objects.ndjson)
+perf/                     WBS 2.6.3 harness: scenarios, run_scenario.sh, lag monitor, metrics collector, results
 src/common/               shared schemas, index names, validation and anomaly rules
 src/spark_jobs/           WBS 2.4.1–2.4.5 Spark jobs + sinks + pipeline entry point
 src/profiles/ harness/    WBS 2.1.3 load profiles; offline mock stream
