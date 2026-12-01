@@ -468,5 +468,49 @@ class TestSparkFunctional(unittest.TestCase):
         self.assertEqual(detect_missing_readings(df, interval_seconds=3600, window_duration="5 minutes").count(), 0)
 
 
+    def test_missing_readings_outage_across_window_boundary(self) -> None:
+        """A window that starts with a gap is judged, except as a meter's first window."""
+        from pyspark.sql import functions as F
+
+        from src.spark_jobs.anomaly_detection import (
+            MissingReadingsDetector,
+            detect_missing_readings,
+            missing_readings_windows,
+        )
+
+        t0 = datetime(2026, 11, 20, 19, 0)
+        minutes = {
+            "MTR-1": range(10),  # complete
+            "MTR-2": [0, 1, 2, 3, 7, 8, 9],  # outage 19:04-19:06 crosses the 19:05 boundary
+            "MTR-3": range(2, 10),  # starts mid-window: first window is not judged
+            "MTR-4": [0, 1, 2, 3, 4, 7, 8, 9],  # outage starts exactly at 19:05
+        }
+        rows = [
+            (m, t0 + timedelta(minutes=i), 0.02, 240.0, "D1", "residential")
+            for m, mins in minutes.items()
+            for i in mins
+        ]
+        df = self.spark.createDataFrame(rows, ["meter_id", "event_time", "kwh", "voltage", "district", "customer_type"])
+        windows = missing_readings_windows(df, interval_seconds=60, window_duration="5 minutes").persist()
+        expected = [("MTR-2", t0), ("MTR-2", t0 + timedelta(minutes=5)), ("MTR-4", t0 + timedelta(minutes=5))]
+
+        def judge(batches):
+            out = []
+            det = MissingReadingsDetector(lambda a, _b: out.extend(a.collect()), 60, "5 minutes")
+            for i, b in enumerate(batches):
+                det.process_batch(b, i)
+            return sorted((a["meter_id"], a["event_time"]) for a in out)
+
+        # One micro-batch per closed window, and both windows in one micro-batch.
+        self.assertEqual(
+            judge([windows.filter(F.col("window_start") == t0), windows.filter(F.col("window_start") > t0)]),
+            expected,
+        )
+        self.assertEqual(judge([windows]), expected)
+        # The stateless variant skips every window that starts with a gap and misses MTR-4.
+        stateless = sorted((a["meter_id"], a["event_time"]) for a in detect_missing_readings(df, 60).collect())
+        self.assertEqual(stateless, [("MTR-2", t0)])
+        windows.unpersist()
+
 if __name__ == "__main__":
     unittest.main()

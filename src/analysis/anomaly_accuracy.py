@@ -6,9 +6,12 @@ Ground truth comes from `python -m src.harness.mock_stream_generator --ground-tr
 
 Matching rules:
 - Point alerts match a label of an explaining kind with the same meter_id and event_time.
-- `missing_readings` alerts (event_time = window start) match a `missing`, `late` or
-  `invalid` label of the same meter whose slot falls inside the window. Recall for
-  missing readings counts only `missing` labels.
+- `missing_readings` alerts (event_time = window start) match a `missing`, `outage`, `late`
+  or `invalid` label of the same meter whose slot falls inside the window. Recall counts
+  `missing` labels (single dropped readings) and `outage` labels (one per silent interval)
+  separately; the `outage (events)` row counts an outage as found when any of its intervals is.
+- The simulator's labels are accepted too: `missing_reading` counts as `missing` and
+  `invalid:<kind>` as `invalid`.
 
 Run (inside the Spark image):
   python3 -m src.analysis.anomaly_accuracy --output-dir output --ground-truth data/sample/ground_truth.csv
@@ -32,7 +35,7 @@ EXPLAINED_BY: dict[str, set[str]] = {
     "voltage_sag": {"voltage_sag"},
     "voltage_swell": {"voltage_swell"},
     "capacity_exceeded": {"spike"},
-    "missing_readings": {"missing", "late", "invalid"},
+    "missing_readings": {"missing", "outage", "late", "invalid"},
 }
 # Which alert type is expected to detect each injected kind (for recall).
 DETECTED_BY: dict[str, set[str]] = {
@@ -41,6 +44,7 @@ DETECTED_BY: dict[str, set[str]] = {
     "voltage_sag": {"voltage_sag"},
     "voltage_swell": {"voltage_swell"},
     "missing": {"missing_readings"},
+    "outage": {"missing_readings"},
 }
 WINDOW_ALERT_TYPES = {"missing_readings"}
 
@@ -56,6 +60,38 @@ def _to_utc(value: Any) -> datetime:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc).replace(microsecond=0)
+
+
+def normalize_kind(kind: str) -> str:
+    """Map the simulator's label names onto the mock generator's."""
+    if kind == "missing_reading":
+        return "missing"
+    if kind.startswith("invalid:"):
+        return "invalid"
+    return kind
+
+
+def _outage_events(labels: list[dict[str, Any]]) -> list[list[tuple[str, datetime]]]:
+    """Group outage labels into outages: consecutive intervals of one meter."""
+    by_meter: dict[str, list[datetime]] = defaultdict(list)
+    for l in labels:
+        if l["kind"] == "outage":
+            by_meter[l["meter_id"]].append(l["event_time"])
+    steps = [b - a for ts in by_meter.values() for a, b in zip(sorted(ts), sorted(ts)[1:]) if b > a]
+    if not by_meter:
+        return []
+    step = min(steps) if steps else timedelta(0)
+    events: list[list[tuple[str, datetime]]] = []
+    for meter, ts in by_meter.items():
+        ts = sorted(ts)
+        current = [(meter, ts[0])]
+        for prev, t in zip(ts, ts[1:]):
+            if t - prev > step * 1.5:
+                events.append(current)
+                current = []
+            current.append((meter, t))
+        events.append(current)
+    return events
 
 
 def load_ground_truth(path: Path) -> list[dict[str, Any]]:
@@ -81,7 +117,8 @@ def evaluate(
     window = timedelta(minutes=window_minutes)
     cutoff = _to_utc(until) if until is not None else None
     label_list = [
-        {"meter_id": l["meter_id"], "event_time": _to_utc(l["event_time"]), "kind": l["kind"]} for l in labels
+        {"meter_id": l["meter_id"], "event_time": _to_utc(l["event_time"]), "kind": normalize_kind(l["kind"])}
+        for l in labels
     ]
     if cutoff is not None:
         label_list = [l for l in label_list if l["event_time"] < cutoff]
@@ -140,6 +177,21 @@ def evaluate(
                 "alerts": n_alerts,
                 "true_alerts": n_tp,
                 "precision": round(n_tp / n_alerts, 4) if n_alerts else None,
+            }
+        )
+    events = _outage_events(label_list)
+    if events:
+        found = sum(1 for e in events if any((m, t, "outage") in detected_labels for m, t in e))
+        rows.append(
+            {
+                "kind": "outage (events)",
+                "alert_type": "missing_readings",
+                "injected": len(events),
+                "detected": found,
+                "recall": round(found / len(events), 4),
+                "alerts": None,
+                "true_alerts": None,
+                "precision": None,
             }
         )
     for atype in sorted(alert_counts):

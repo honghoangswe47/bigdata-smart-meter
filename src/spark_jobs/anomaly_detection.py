@@ -8,8 +8,9 @@ Supports two execution patterns sharing one alert schema:
 2. `detect_anomalies_streaming`: Pure declarative Spark Structured Streaming
    anomaly detector using broadcast hourly profile baselines + voltage/drop/capacity
    thresholds (zero stateful window overhead).
-3. `detect_missing_readings`: watermarked per-meter tumbling windows that alert when a
-   meter sent fewer readings than window length / reading interval.
+3. `missing_readings_windows` + `MissingReadingsDetector`: watermarked per-meter tumbling
+   windows that alert when a meter sent fewer readings than window length / reading
+   interval (outages). `detect_missing_readings` is the stateless variant.
 
 Units (contract C1): `kwh` is the energy in one reading interval, so profile baselines
 and the zero-drop thresholds are scaled by interval_seconds / 3600.
@@ -404,34 +405,25 @@ class StatefulRollingAnomalyDetector:
         self._history_df = new_history
 
 
-def detect_missing_readings(
+def missing_readings_windows(
     enriched_df: DataFrame,
     interval_seconds: float,
     window_duration: str = DEFAULT_WINDOW_DURATION,
     watermark_delay: str = DEFAULT_WATERMARK_DELAY,
 ) -> DataFrame:
-    """Streaming-safe missing-readings alerts (WBS scope: "missing readings").
+    """Per meter and tumbling window: reading count and whether the window starts with a gap.
 
-    Per meter and tumbling window (watermarked, so each window is final when it is
-    emitted in append mode), expected = window length / interval. A window alerts when
-    reading_count < expected - tolerance.
-
-    Partial windows are not judged: a window is skipped when the meter's first reading
-    in it arrives one interval or more after the window start. That avoids false alerts
-    when the pipeline or a meter starts mid-window, at the cost of missing a gap in the
-    very first slot of a window. Meters that send nothing in a window produce no row and
-    are therefore not reported (would need the metadata table as the expected set).
-    Returns an empty-schema stream when the interval is longer than half the window.
+    Watermarked, so in append mode each window is emitted once, when it is final.
+    `starts_late` is true when the meter's first reading in the window arrives one interval
+    or more after the window start: either the meter (or the pipeline) started mid-window,
+    or the meter was silent across the window boundary.
     """
-    window_seconds = parse_duration_seconds(window_duration)
-    expected = expected_readings_per_window(window_seconds, interval_seconds)
-    tolerance = missing_readings_tolerance(expected)
     has_ctype = "customer_type" in enriched_df.columns
     kafka_ts = (
         F.max("kafka_timestamp") if "kafka_timestamp" in enriched_df.columns else F.lit(None).cast("timestamp")
     )
-
-    agg = (
+    interval_ms = int(round(interval_seconds * 1000))
+    return (
         enriched_df.withWatermark("event_time", watermark_delay)
         .groupBy(F.window(F.col("event_time"), window_duration).alias("win"), F.col("meter_id"))
         .agg(
@@ -443,20 +435,40 @@ def detect_missing_readings(
             F.avg("voltage").alias("avg_voltage"),
             kafka_ts.alias("kafka_timestamp"),
         )
+        .withColumn("window_start", F.col("win.start"))
+        .withColumn(
+            "starts_late",
+            F.col("first_seen") >= F.col("win.start") + F.expr(f"INTERVAL {interval_ms} MILLISECONDS"),
+        )
+        .drop("win")
     )
 
-    complete_at_start = F.col("first_seen") < (
-        F.col("win.start") + F.expr(f"INTERVAL {int(round(interval_seconds * 1000))} MILLISECONDS")
-    )
-    threshold = expected - tolerance
-    active = expected >= 2
-    filtered = agg.filter(F.lit(active) & complete_at_start & (F.col("reading_count") < F.lit(threshold)))
 
+def missing_readings_alerts(
+    windows_df: DataFrame,
+    interval_seconds: float,
+    window_duration: str = DEFAULT_WINDOW_DURATION,
+    judge_late_start=None,
+) -> DataFrame:
+    """Alert rows for windows with reading_count < expected - tolerance.
+
+    A window that starts with a gap is judged only where `judge_late_start` (a boolean
+    Column) is true; by default it is never judged.
+    """
+    window_seconds = parse_duration_seconds(window_duration)
+    expected = expected_readings_per_window(window_seconds, interval_seconds)
+    tolerance = missing_readings_tolerance(expected)
+    judged = ~F.col("starts_late")
+    if judge_late_start is not None:
+        judged = judged | judge_late_start
+    filtered = windows_df.filter(
+        F.lit(expected >= 2) & judged & (F.col("reading_count") < F.lit(expected - tolerance))
+    )
     return filtered.select(
         F.col("meter_id"),
         F.col("district"),
         F.coalesce(F.col("customer_type"), F.lit("unknown")).alias("customer_type"),
-        F.col("win.start").alias("event_time"),
+        F.col("window_start").alias("event_time"),
         F.round(F.col("total_kwh"), 6).alias("kwh"),
         F.round(F.col("avg_voltage"), 2).alias("voltage"),
         F.lit(None).cast("double").alias("expected_kwh"),
@@ -474,3 +486,69 @@ def detect_missing_readings(
         F.current_timestamp().alias("detected_at"),
         F.col("kafka_timestamp"),
     )
+
+
+def detect_missing_readings(
+    enriched_df: DataFrame,
+    interval_seconds: float,
+    window_duration: str = DEFAULT_WINDOW_DURATION,
+    watermark_delay: str = DEFAULT_WATERMARK_DELAY,
+) -> DataFrame:
+    """Streaming-safe missing-readings alerts, stateless version (WBS scope: "missing readings").
+
+    Per meter and tumbling window, expected = window length / interval; a window alerts when
+    reading_count < expected - tolerance. Every window that starts with a gap is skipped, so
+    an outage that crosses a window boundary is only seen in its first window. The pipeline
+    uses `MissingReadingsDetector`, which judges those windows too after a meter's first window.
+    Meters that send nothing in a window produce no row and are not reported.
+    Returns an empty-schema stream when the interval is longer than half the window.
+    """
+    windows = missing_readings_windows(enriched_df, interval_seconds, window_duration, watermark_delay)
+    return missing_readings_alerts(windows, interval_seconds, window_duration)
+
+
+class MissingReadingsDetector:
+    """foreachBatch judge for `missing_readings_windows` (append mode: final windows only).
+
+    A window that starts with a gap is skipped only when it is the meter's first window in
+    this run, which is when the pipeline or the meter started mid-window. Any later window
+    that starts with a gap is a meter that went silent across the window boundary, and is
+    judged like a complete one. The set of meters seen so far lives in the driver; after a
+    restart it is empty again, which is right, because the restart is a mid-window start.
+    """
+
+    def __init__(
+        self,
+        sink_fn: Callable[[DataFrame, int], None],
+        interval_seconds: float,
+        window_duration: str = DEFAULT_WINDOW_DURATION,
+    ) -> None:
+        self.sink_fn = sink_fn
+        self.interval_seconds = interval_seconds
+        self.window_duration = window_duration
+        self._seen: set[str] = set()
+
+    def process_batch(self, batch_df: DataFrame, batch_id: int) -> None:
+        if batch_df.isEmpty():
+            return
+        batch_df = batch_df.persist()
+        try:
+            spark = batch_df.sparkSession
+            seen = spark.createDataFrame([(m,) for m in self._seen] or [("",)], "meter_id string").withColumn(
+                "_seen_before", F.lit(True)
+            )
+            first_in_batch = F.row_number().over(Window.partitionBy("meter_id").orderBy("window_start")) == 1
+            flagged = (
+                batch_df.join(F.broadcast(seen), on="meter_id", how="left")
+                .withColumn("_first_window", first_in_batch & F.col("_seen_before").isNull())
+            )
+            alerts = missing_readings_alerts(
+                flagged,
+                self.interval_seconds,
+                self.window_duration,
+                judge_late_start=~F.col("_first_window"),
+            )
+            self.sink_fn(alerts, batch_id)
+            self._seen.update(r["meter_id"] for r in batch_df.select("meter_id").distinct().collect())
+        finally:
+            batch_df.unpersist()

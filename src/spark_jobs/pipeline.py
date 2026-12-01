@@ -28,10 +28,11 @@ from src.common.schemas import (
     parse_outputs,
 )
 from src.spark_jobs.anomaly_detection import (
+    MissingReadingsDetector,
     StatefulRollingAnomalyDetector,
     detect_anomalies_streaming,
-    detect_missing_readings,
     load_profile_baselines,
+    missing_readings_windows,
 )
 from src.spark_jobs.config import PipelineConfig, create_spark_session, default_interval_seconds
 from src.spark_jobs.enrichment import enrich_with_metadata, load_meter_metadata
@@ -106,14 +107,27 @@ def run_pipeline(config: PipelineConfig, anomaly_mode: str = "rolling", spark=No
         if "district_windows" in outputs:
             queries.append(start_stream_sink(district_win_df, INDEX_DISTRICT_WINDOWS, config, is_aggregated=True))
         if "anomalies" in outputs:
-            # Missing readings: final windows only (append mode), so no partial-window false alerts.
-            missing_df = detect_missing_readings(
+            # Missing readings: final windows only (append mode), judged in foreachBatch so a
+            # window that starts with a gap is skipped only as a meter's first window.
+            missing_windows = missing_readings_windows(
                 enriched_df,
                 interval_seconds=config.interval_seconds,
                 window_duration=config.window_duration,
                 watermark_delay=config.watermark_delay,
             )
-            queries.append(start_stream_sink(missing_df, INDEX_MISSING_ALERTS, config, is_aggregated=False))
+            missing_detector = MissingReadingsDetector(
+                sink_fn=lambda batch_alerts, _bid: write_static_batch(batch_alerts, INDEX_MISSING_ALERTS, config),
+                interval_seconds=config.interval_seconds,
+                window_duration=config.window_duration,
+            )
+            queries.append(
+                missing_windows.writeStream.queryName(INDEX_MISSING_ALERTS)
+                .outputMode("append")
+                .option("checkpointLocation", str(Path(config.checkpoint_dir) / INDEX_MISSING_ALERTS))
+                .trigger(**({"availableNow": True} if config.run_once else {"processingTime": config.trigger_interval}))
+                .foreachBatch(missing_detector.process_batch)
+                .start()
+            )
 
         run_anomalies = "anomalies" in outputs
         if run_anomalies and anomaly_mode == "profile":

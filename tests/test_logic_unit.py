@@ -351,6 +351,29 @@ class TestAccuracyTools(unittest.TestCase):
         closed = {r["kind"]: r for r in evaluate(alerts, labels, window_minutes=5, until="2026-11-20T19:05:00Z")}
         self.assertEqual(closed["missing"]["recall"], 1.0)
 
+    def test_anomaly_accuracy_reads_simulator_labels_and_outages(self) -> None:
+        from src.analysis.anomaly_accuracy import evaluate
+
+        labels = [{"meter_id": "M1", "event_time": "2026-11-20T19:01:00Z", "kind": "missing_reading"},
+                  {"meter_id": "M2", "event_time": "2026-11-20T19:01:00Z", "kind": "invalid:bad_ts"}]
+        # M3: one outage 19:04:00-19:05:50 (12 intervals of 10 s); M4: two outages
+        labels += [{"meter_id": "M3", "event_time": f"2026-11-20T19:{4 + s // 60:02d}:{s % 60:02d}Z", "kind": "outage"}
+                   for s in range(0, 120, 10)]
+        labels += [{"meter_id": "M4", "event_time": f"2026-11-20T19:0{m}:00Z", "kind": "outage"} for m in (1, 8)]
+        alerts = [
+            {"meter_id": "M1", "event_time": "2026-11-20T19:00:00Z", "anomaly_type": "missing_readings"},
+            {"meter_id": "M2", "event_time": "2026-11-20T19:00:00Z", "anomaly_type": "missing_readings"},
+            {"meter_id": "M3", "event_time": "2026-11-20T19:05:00Z", "anomaly_type": "missing_readings"},
+            {"meter_id": "M4", "event_time": "2026-11-20T19:00:00Z", "anomaly_type": "missing_readings"},
+        ]
+        rows = {r["kind"]: r for r in evaluate(alerts, labels, window_minutes=5)}
+        self.assertEqual(rows["missing"]["recall"], 1.0)
+        self.assertEqual(rows["missing"]["precision"], 1.0)  # every alert is explained
+        self.assertEqual(rows["outage"]["injected"], 14)
+        self.assertEqual(rows["outage"]["detected"], 7)  # M3's 19:05+ half and M4's 19:01
+        self.assertEqual(rows["outage (events)"]["injected"], 3)
+        self.assertEqual(rows["outage (events)"]["detected"], 2)
+
     def test_sampling_accuracy_math(self) -> None:
         from src.analysis.sampling_accuracy import sampling_errors, summarize
 
