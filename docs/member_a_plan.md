@@ -70,7 +70,7 @@ Follow-ups before the perf campaign (fixed 30/11, results in [test_results.md](t
 
 Live check after the fixes (1,000 meters, 10 s, 7 min): no readings lost; spikes 200 of 200 found with 36 false (was 171 false); zero drops 220 of 220 with none false; 4 false drops (was 118); latency p50 6.3 s, p95 9.5 s.
 
-Open: **missing readings.** 0 alerts for 219 injected. The detector alerts only when a meter misses at least 4 of 30 readings in a 5-minute window, and the simulator only drops single readings. Decide with B: the simulator injects outages (several intervals in a row), or the tolerance goes down.
+✅ **Missing readings (fixed 1/12).** The simulator injects outages (`--outage-rate`, per meter-hour, 60–240 s), and the detector now judges windows that start inside an outage (it skips a late-starting window only as a meter's first window). Live check: 98 of 107 outages found, 96 alerts, no false ones. **B to review** `MissingReadingsDetector`. Details in [test_results.md](test_results.md#missing-readings-fix-and-live-check-1122026).
 
 ## Specs for the remaining build work
 

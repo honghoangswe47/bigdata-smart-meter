@@ -74,10 +74,10 @@ docker compose run --rm tools python -m src.ingestion.simulator --num-meters 100
 ```
 
 Every meter sends one reading per `READING_INTERVAL_SECONDS` (`.env`, default 10 s), keyed by
-`meter_id`, with injected anomalies, missing, invalid and late readings. The injected faults are logged to
+`meter_id`, with injected anomalies, missing, invalid and late readings, and outages (a meter silent for 1–4 minutes). The injected faults are logged to
 `perf/ground_truth/<run>.csv`. Useful options: `--interval-seconds 1` (1 reading per meter per
 second), `--time-scale 60` (one real second = one simulated minute, which fills the daily-profile chart
-quickly), `--processes 2` (needed for 10,000 meters), `--metadata data/metadata/meters_metadata_10k.csv`.
+quickly), `--processes 2` (needed for 10,000 meters), `--outage-rate 1.0` (outages per meter per simulated hour, default 0.2), `--metadata data/metadata/meters_metadata_10k.csv`.
 
 Open Kibana at http://localhost:5601 → Dashboards. Offline alternative without the simulator:
 `docker compose run --rm tools python scripts/replay_mock_to_kafka.py` replays Member B's mock stream.
