@@ -34,7 +34,7 @@ iso_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 log "run ${RUN_ID}: ${METERS} meters, ${PARTITIONS} partitions, ${WORKERS} worker(s), warm-up ${WARMUP_S}s, measure ${MEASURE_S}s"
 
 # ── 1. Reset ─────────────────────────────────────────────────────────────────
-docker compose up -d kafka es01 >/dev/null 2>&1
+docker compose up -d --wait kafka es01 >>"$RUN_DIR/reset.log" 2>&1   # wait until both are healthy
 docker compose stop kibana >/dev/null 2>&1 || true
 docker compose up -d --force-recreate --scale spark-worker="${WORKERS}" spark-master spark-worker >/dev/null 2>&1
 docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 \
@@ -45,7 +45,7 @@ for _ in $(seq 1 30); do
 done
 docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create \
   --topic "$TOPIC" --partitions "$PARTITIONS" --replication-factor 1 >/dev/null
-docker compose run --rm -T tools python scripts/setup_es.py --es-url http://es01:9200 --recreate >/dev/null 2>&1
+docker compose run --rm -T tools python scripts/setup_es.py --es-url http://es01:9200 --recreate >>"$RUN_DIR/reset.log" 2>&1
 rm -rf checkpoints/perf
 for _ in $(seq 1 30); do   # wait for the workers to register
   n=$(curl -s localhost:8080/json/ | python3 -c "import json,sys; print(sum(w['state']=='ALIVE' for w in json.load(sys.stdin)['workers']))" 2>/dev/null || echo 0)

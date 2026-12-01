@@ -117,7 +117,8 @@ python -m src.harness.mock_stream_generator --stream-dir data/sample --num-meter
 docker compose run --rm spark-test python3 src/spark_jobs/pipeline.py --source file --input-dir data/sample --sink parquet --run-once
 
 # WBS 2.6.4: analyse a benchmark CSV (3 repeats per scenario -> medians, table, charts)
-python -m src.analysis.analyze_results --input-csv perf/results/benchmarks.csv --output-dir output/analysis
+python -m src.analysis.analyze_results --input-csv perf/results/benchmarks.csv --output-dir output/analysis --runs-dir perf/results
+# Results of the 1/12 campaign and the bottleneck analysis: docs/performance_results.md
 ```
 
 ## Useful addresses

@@ -20,7 +20,8 @@ adds `kafka_timestamp` (latency) and the per-interval kWh scaling (C1).
 | 2.4.6 | Sinks to ES and Parquet | **Done 30/11** | ES-Hadoop batch writes in `foreachBatch` with deterministic ids, `--sink both`, `scripts/setup_es.py` (templates, `indexed_at` pipeline). Six-minute continuous run: 20,089 readings, 1,495 meter windows, 20 district windows, **0 duplicate ids** although windows were re-emitted up to 24 times. |
 | 2.5.1 | Index mappings + 4 Kibana dashboards | **Done 30/11** | Live load, Top consumers, Anomalies, Load by district & daily profile. `kibana/saved_objects.ndjson` re-imports into an empty Kibana (`setup_kibana.py --from-file`) and renders with data. |
 | 2.6.1 | Test plan | Done | Measurement method below. |
-| 2.6.3 | Perf harness + runs | **Harness done 30/11; runs pending** | S1 dry run (60 s + 120 s) → `perf/results/dryrun_benchmarks.csv`: 994 msg/s, lag 5,870 (steady), worker CPU 66 %, 1.7 GB, latency n/a before the merge. Left: merge B's branch, then S1–S5 × 3 into `perf/results/benchmarks.csv`. |
+| 2.6.3 | Perf harness + runs | **Done 1/12** | S1–S5 × 3, all 15 runs OK (`perf/run_campaign.sh`, `perf/results/benchmarks.csv`). Kept up at every load up to 9,800 msg/s; p50 latency 3.2–4.9 s. |
+| 2.6.4 | Results analysis + bottlenecks (from B) | **Done 1/12** | `docs/performance_results.md`: worker CPU is the limit, `meter-anomaly-alerts` is the slowest query (4.6 s of the 5 s trigger at 9,800 msg/s); per-query breakdown in `src/analysis/run_breakdown.py`. |
 | 2.7.1 / 2.7.3 / 2.7.4 | Report chapters, cleanup, video | — | Scheduled below. |
 
 ## Schedule (compressed)

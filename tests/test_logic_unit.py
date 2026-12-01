@@ -231,8 +231,16 @@ class TestBenchmarkAnalysis(unittest.TestCase):
             self.assertEqual(len(summaries), 2)
             self.assertEqual(summaries[0]["median_throughput_msg_s"], 1000.0)
             self.assertEqual(summaries[0]["bottleneck_flags"], ["healthy"])
-            self.assertIn("growing_consumer_lag", summaries[1]["bottleneck_flags"])
-            self.assertIn("cpu_saturated", summaries[1]["bottleneck_flags"])
+            # S5: 8,000 of 10,000 msg/s processed; 6 s latency and 90 % CPU (of 2 x 2 cores) are fine,
+            # 6,350 MB is above 90 % of 2 x 3 GB.
+            self.assertEqual(summaries[1]["offered_msg_s"], 10000.0)
+            self.assertEqual(summaries[1]["bottleneck_flags"], ["falls_behind", "memory_pressure"])
+            # Lag is judged in seconds of data: 2,400 msgs at 10,000 msg/s is 0.2 s
+            self.assertEqual(summaries[1]["behind_s"], 0.2)
+            hot = summarize_benchmarks(rows, worker_cores=1, worker_memory_mb=8000)
+            self.assertNotIn("memory_pressure", hot[1]["bottleneck_flags"])
+            hot_cpu = [dict(r, cpu_pct=r["cpu_pct"] * 4) for r in rows]  # 360 % of 2 x 2 cores
+            self.assertIn("cpu_saturated", summarize_benchmarks(hot_cpu)[1]["bottleneck_flags"])
 
             md = render_markdown_table(summaries)
             self.assertIn("| S1_1k |", md)
@@ -241,6 +249,53 @@ class TestBenchmarkAnalysis(unittest.TestCase):
             for p in charts:
                 self.assertTrue(p.exists() and p.stat().st_size > 0)
 
+
+
+class TestRunBreakdown(unittest.TestCase):
+    """WBS 2.6.4: per-query breakdown from a run folder (progress, lag, docker stats)."""
+
+    def test_slow_query_shows_growing_lag(self) -> None:
+        import json
+
+        from src.analysis.run_breakdown import analyse_run, render_markdown, summarize
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "S9_test-r1-20261201T000000Z"
+            run.mkdir()
+            (run / "run.log").write_text(
+                "[00:01:00] measuring from 2026-12-01T00:01:00Z\n[00:02:00] measured window ends 2026-12-01T00:02:00Z\n"
+            )
+            (run / "metrics.json").write_text(json.dumps({"scenario": "S9_test", "repeat": 1, "num_meters": 1000,
+                                                          "sim_rate_msg_s": 1000.0}))
+            progress, lag, stats = [], [], []
+            for i in range(0, 130, 5):  # one batch per 5 s from 00:00:00
+                ts = f"2026-12-01T00:{i // 60:02d}:{i % 60:02d}.000Z"
+                fast = {"0": 1000 * i}  # keeps up: processes everything up to its start
+                slow = {"0": 600 * i}  # 600 of 1,000 msg/s: falls behind by 400 msg/s
+                progress.append({"timestamp": ts, "query": "fast", "batch_duration_ms": 1000, "num_input_rows": 5000,
+                                 "end_offsets": {"meter-readings": fast}})
+                progress.append({"timestamp": ts, "query": "slow", "batch_duration_ms": 4800, "num_input_rows": 3000,
+                                 "end_offsets": {"meter-readings": slow}})
+                lag.append({"timestamp": f"2026-12-01T00:{(i + 2) // 60:02d}:{(i + 2) % 60:02d}+00:00",
+                            "log_end": {"0": 1000 * (i + 2)}})
+                stats.append({"sample_ts": 1796083200 + i, "Name": "meterstack-spark-master-1",
+                              "CPUPerc": "50.0%", "MemUsage": "1GiB / 8GiB"})
+            (run / "progress.jsonl").write_text("\n".join(json.dumps(r) for r in progress))
+            (run / "lag.jsonl").write_text("\n".join(json.dumps(r) for r in lag))
+            (run / "docker_stats.jsonl").write_text("\n".join(json.dumps(r) for r in stats))
+
+            result = analyse_run(run)
+            fast, slow = result["queries"]["fast"], result["queries"]["slow"]
+            self.assertAlmostEqual(fast["keep_up"], 1.0, delta=0.02)
+            self.assertAlmostEqual(slow["keep_up"], 0.6, delta=0.02)
+            self.assertAlmostEqual(slow["lag_slope"], 400, delta=20)
+            self.assertLess(abs(fast["lag_slope"]), 20)
+            self.assertAlmostEqual(result["driver_mem_mb"], 1024.0)
+            summary = summarize([result])
+            self.assertEqual(summary[0]["slowest_query"], "slow")
+            status = {q["query"]: q["status"] for q in summary[0]["queries"]}
+            self.assertEqual(status, {"fast": "keeps up", "slow": "falls behind"})
+            self.assertIn("| `slow` |", render_markdown(summary))
 
 
 class TestIntervalScalingC1(unittest.TestCase):
