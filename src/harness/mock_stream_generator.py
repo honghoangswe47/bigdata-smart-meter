@@ -18,6 +18,22 @@ from pathlib import Path
 from typing import Any
 
 
+GROUND_TRUTH_FIELDS: tuple[str, ...] = ("meter_id", "event_time", "kind")
+
+
+def _iso(ts: datetime) -> str:
+    return ts.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def write_ground_truth(labels: list[dict[str, str]], path: Path) -> None:
+    """Write injected-fault labels as CSV (meter_id, event_time, kind)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=list(GROUND_TRUTH_FIELDS))
+        writer.writeheader()
+        writer.writerows(labels)
+
+
 def load_meters(metadata_csv: Path, limit: int | None = None) -> list[dict[str, Any]]:
     meters: list[dict[str, Any]] = []
     with metadata_csv.open("r", encoding="utf-8", newline="") as fh:
@@ -38,19 +54,44 @@ def generate_batch_lines(
     invalid_rate: float = 0.02,
     anomaly_rate: float = 0.03,
     late_rate: float = 0.02,
+    interval_seconds: float = 3600.0,
+    missing_rate: float = 0.0,
+    labels: list[dict[str, str]] | None = None,
 ) -> tuple[list[str], dict[str, int]]:
-    """Generate one micro-batch of raw JSON strings plus ground-truth counters."""
+    """Generate one micro-batch of raw JSON strings plus ground-truth counters.
+
+    `kWh` is the energy consumed in the reading interval (contract C1):
+    hourly profile value x interval_seconds / 3600. The default interval of 3600 s
+    keeps the old "hourly value" behaviour.
+
+    If `labels` is a list, one ground-truth dict per injected fault is appended:
+    {"meter_id", "event_time" (ISO, UTC), "kind"} where kind is one of
+    spike, zero_drop, voltage_sag, voltage_swell, missing, late.
+    For `missing` and `late`, event_time is the slot that did not arrive on time.
+    """
     lines: list[str] = []
-    stats = {"valid": 0, "invalid": 0, "anomaly_injected": 0, "late_injected": 0}
+    stats = {"valid": 0, "invalid": 0, "anomaly_injected": 0, "late_injected": 0, "missing_injected": 0}
+    scale = float(interval_seconds) / 3600.0
+    if scale <= 0:
+        raise ValueError(f"interval_seconds must be positive, got {interval_seconds}")
+
+    def _label(meter_id: str, ts: datetime, kind: str) -> None:
+        if labels is not None:
+            labels.append({"meter_id": meter_id, "event_time": _iso(ts), "kind": kind})
     hour = event_time.hour
     v_mean = float(profiles["voltage"]["mean"])
     v_std = float(profiles["voltage"]["std"])
     customer_profiles = profiles["customer_profiles"]
 
     for meter in meters:
+        if missing_rate > 0 and rng.random() < missing_rate:
+            stats["missing_injected"] += 1
+            _label(meter["meter_id"], event_time, "missing")
+            continue
         roll = rng.random()
         if roll < invalid_rate:
             stats["invalid"] += 1
+            _label(meter["meter_id"], event_time, "invalid")
             kind = rng.choice(["malformed_json", "negative_kwh", "missing_meter", "bad_voltage", "bad_ts"])
             if kind == "malformed_json":
                 lines.append('{"meter_id": "MTR-BROKEN", "kWh": ')
@@ -109,7 +150,7 @@ def generate_batch_lines(
         mean_kwh = float(prof["hourly_kwh_mean"][hour])
         std_kwh = float(prof["hourly_kwh_std"][hour])
 
-        kwh = max(0.05, rng.gauss(mean_kwh, std_kwh * 0.6))
+        kwh_rate = max(0.05, rng.gauss(mean_kwh, std_kwh * 0.6))  # kWh per hour
         voltage = rng.gauss(v_mean, v_std)
         ts = event_time
 
@@ -117,26 +158,30 @@ def generate_batch_lines(
             # Delay 5-10 minutes to test watermark late-event behavior
             ts = event_time - timedelta(minutes=rng.randint(5, 10))
             stats["late_injected"] += 1
+            _label(meter["meter_id"], event_time, "late")
 
         if rng.random() < anomaly_rate:
             stats["anomaly_injected"] += 1
             atype = rng.choice(["spike", "zero_drop", "voltage_sag", "voltage_swell"])
             if atype == "spike":
-                kwh = min(450.0, mean_kwh + std_kwh * rng.uniform(5.0, 7.0))
+                kwh_rate = min(450.0, mean_kwh + std_kwh * rng.uniform(5.0, 7.0))
             elif atype == "zero_drop":
-                kwh = 0.001
+                kwh_rate = 0.0
             elif atype == "voltage_sag":
                 voltage = rng.uniform(180.0, 200.0)
             else:
                 voltage = rng.uniform(258.0, 275.0)
+            _label(meter["meter_id"], ts, atype)
+
+        kwh = kwh_rate * scale  # energy in this interval
 
         stats["valid"] += 1
         lines.append(
             json.dumps(
                 {
                     "meter_id": meter["meter_id"],
-                    "timestamp": ts.isoformat().replace("+00:00", "Z"),
-                    "kWh": round(kwh, 4),
+                    "timestamp": _iso(ts),
+                    "kWh": round(kwh, 6),
                     "voltage": round(voltage, 2),
                     "district": meter["district"],
                 }
@@ -162,14 +207,33 @@ def main() -> None:
     parser.add_argument("--step-minutes", type=int, default=1)
     parser.add_argument("--sleep-seconds", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--interval-seconds",
+        type=float,
+        default=None,
+        help="Reading interval; kWh = energy in this interval. Default: --step-minutes x 60. "
+        "Run the pipeline with the same --interval-seconds.",
+    )
+    parser.add_argument("--invalid-rate", type=float, default=0.02)
+    parser.add_argument("--anomaly-rate", type=float, default=0.03)
+    parser.add_argument("--late-rate", type=float, default=0.02)
+    parser.add_argument("--missing-rate", type=float, default=0.0)
+    parser.add_argument(
+        "--ground-truth",
+        type=Path,
+        default=None,
+        help="If set, write injected faults (meter_id, event_time, kind) to this CSV.",
+    )
     args = parser.parse_args()
+    interval_seconds = args.interval_seconds if args.interval_seconds else args.step_minutes * 60.0
+    labels: list[dict[str, str]] = []
 
     profiles = json.loads(args.profile.read_text(encoding="utf-8"))
     meters = load_meters(args.metadata, limit=args.num_meters)
     rng = random.Random(args.seed)
     base_time = datetime(2026, 11, 20, 19, 0, 0, tzinfo=timezone.utc)
 
-    totals = {"valid": 0, "invalid": 0, "anomaly_injected": 0, "late_injected": 0}
+    totals = {"valid": 0, "invalid": 0, "anomaly_injected": 0, "late_injected": 0, "missing_injected": 0}
     all_lines: list[str] = []
 
     if args.stream_dir:
@@ -177,7 +241,18 @@ def main() -> None:
 
     for b in range(args.num_batches):
         batch_time = base_time + timedelta(minutes=b * args.step_minutes)
-        lines, stats = generate_batch_lines(meters, profiles, batch_time, rng)
+        lines, stats = generate_batch_lines(
+            meters,
+            profiles,
+            batch_time,
+            rng,
+            invalid_rate=args.invalid_rate,
+            anomaly_rate=args.anomaly_rate,
+            late_rate=args.late_rate,
+            interval_seconds=interval_seconds,
+            missing_rate=args.missing_rate,
+            labels=labels,
+        )
         for k in totals:
             totals[k] += stats[k]
 
@@ -198,6 +273,11 @@ def main() -> None:
         args.output.write_text("\n".join(all_lines) + "\n", encoding="utf-8")
         print(f"Wrote {len(all_lines)} lines -> {args.output}")
 
+    if args.ground_truth:
+        write_ground_truth(labels, args.ground_truth)
+        print(f"Wrote {len(labels)} ground-truth labels -> {args.ground_truth}")
+
+    print(f"Interval: {interval_seconds:g} s per reading (kWh = energy in the interval)")
     print(f"Summary: {json.dumps(totals)}")
 
 

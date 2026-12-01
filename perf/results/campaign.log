@@ -1,0 +1,17 @@
+[08:00:10] campaign start: 5 scenarios x 3 repeats
+[08:07:11] ok   S1_baseline r1
+[08:14:17] ok   S2_medium_load r1
+[08:21:19] ok   S3_scale_partitions r1
+[08:28:25] ok   S4_scale_workers r1
+[08:35:40] ok   S5_high_load r1
+[08:42:37] ok   S1_baseline r2
+[08:49:41] ok   S2_medium_load r2
+[08:56:39] ok   S3_scale_partitions r2
+[09:03:34] ok   S4_scale_workers r2
+[09:10:34] ok   S5_high_load r2
+[09:17:42] ok   S1_baseline r3
+[09:24:44] ok   S2_medium_load r3
+[09:31:43] ok   S3_scale_partitions r3
+[09:38:44] ok   S4_scale_workers r3
+[09:45:44] ok   S5_high_load r3
+[09:45:44] campaign done

@@ -1,73 +1,111 @@
-"""Sink adapters decoupling Member B's Spark analytics from Member A's storage layer.
+"""WBS 2.4.6: sinks from the Spark analytics to storage (Interface 2).
 
-Supports local sinks (`parquet`, `json`, `console`) for offline verification and
-an HTTP Bulk API adapter (`elasticsearch`) compatible with Member A's live indices.
+Modes:
+- `parquet` / `json`: Spark file sinks, for offline runs and tests.
+- `console`: debugging.
+- `elasticsearch`: the live indices, written with the ES-Hadoop connector.
+- `both`: Elasticsearch (live) + Parquet under `output/<dataset>/` (history for the report).
+
+Elasticsearch writes are idempotent (decision C3): every document gets a deterministic
+`_id`, so a window that Spark updates again, or a micro-batch replayed after a restart,
+overwrites its document instead of adding a copy.
+
+ES-Hadoop 9.x is built against Spark 3.4. Its streaming sink (`writeStream.format("es")`)
+fails on Spark 3.5 with NoSuchMethodError RowEncoder.apply, so every micro-batch is written
+with the connector's batch writer inside `foreachBatch`.
 """
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
+from urllib.parse import urlparse
 
-from pyspark.sql import DataFrame
+from pyspark.sql import DataFrame, functions as F
 from pyspark.sql.streaming import StreamingQuery
 
 from src.spark_jobs.config import PipelineConfig
 
+ES_SINK_MODES = ("elasticsearch", "both")
+FILE_SINK_MODES = ("parquet", "json")
 
-def _send_partition_to_es(rows, es_url: str, index_name: str, batch_size: int = 500) -> None:
-    import requests
-
-    endpoint = f"{es_url.rstrip('/')}/{index_name}/_bulk"
-    headers = {"Content-Type": "application/x-ndjson"}
-    buffer: list[str] = []
-
-    def _flush() -> None:
-        if not buffer:
-            return
-        payload = "\n".join(buffer) + "\n"
-        resp = requests.post(endpoint, data=payload.encode("utf-8"), headers=headers, timeout=15)
-        resp.raise_for_status()
-        buffer.clear()
-
-    for row in rows:
-        doc = row.asDict(recursive=True)
-        for k, v in list(doc.items()):
-            if hasattr(v, "isoformat"):
-                doc[k] = v.isoformat()
-        buffer.append(json.dumps({"index": {}}))
-        buffer.append(json.dumps(doc, default=str))
-        if len(buffer) >= batch_size * 2:
-            _flush()
-    _flush()
+_TS_FORMAT = "yyyy-MM-dd'T'HH:mm:ss.SSS"
 
 
-def write_static_batch(df: DataFrame, dataset_name: str, config: PipelineConfig) -> None:
-    """Write a static DataFrame (e.g. inside foreachBatch) to the configured sink."""
-    if df.isEmpty():
-        return
+def _ts(col_name: str):
+    return F.date_format(F.col(col_name), _TS_FORMAT)
 
-    if config.sink_mode == "console":
+
+def doc_id_column(df: DataFrame, dataset_name: str):
+    """Deterministic Elasticsearch `_id` per dataset (decision C3), or None if the keys are missing."""
+    cols = set(df.columns)
+    if dataset_name in ("meter-readings-enriched", "meter-readings-sampled") and {"meter_id", "event_time"} <= cols:
+        return F.concat_ws(":", F.col("meter_id"), _ts("event_time"))
+    if dataset_name == "meter-window-aggregates" and {"meter_id", "window_start"} <= cols:
+        return F.concat_ws(":", F.col("meter_id"), _ts("window_start"))
+    if dataset_name == "district-window-aggregates" and {"district", "window_start"} <= cols:
+        return F.concat_ws(":", F.col("district"), _ts("window_start"))
+    # meter-anomaly-alerts and meter-anomaly-alerts-missing (event_time = window start there)
+    if dataset_name.startswith("meter-anomaly-alerts") and {"meter_id", "event_time", "anomaly_type"} <= cols:
+        return F.concat_ws(":", F.col("meter_id"), _ts("event_time"), F.col("anomaly_type"))
+    if dataset_name == "meter-readings-invalid" and "raw_value" in cols:
+        # Stable across replays once kafka_timestamp (C2) is present; otherwise per processing time.
+        stamp = F.col("kafka_timestamp") if "kafka_timestamp" in cols else F.col("ingested_at")
+        return F.sha2(F.concat_ws("|", F.coalesce(F.col("raw_value"), F.lit("")), stamp.cast("string")), 256)
+    return None
+
+
+def es_options(es_url: str) -> dict[str, str]:
+    parsed = urlparse(es_url if "://" in es_url else f"http://{es_url}")
+    return {
+        "es.nodes": parsed.hostname or "es01",
+        "es.port": str(parsed.port or 9200),
+        "es.nodes.wan.only": "true",          # talk to the given node only (Docker network)
+        "es.batch.write.retry.count": "5",
+        "es.batch.write.retry.wait": "2s",
+        "es.index.auto.create": "true",
+    }
+
+
+def write_to_elasticsearch(df: DataFrame, dataset_name: str, es_url: str) -> None:
+    """Batch-write one DataFrame to the dataset's index with deterministic ids."""
+    options = es_options(es_url)
+    id_col = doc_id_column(df, dataset_name)
+    if id_col is not None:
+        df = df.withColumn("doc_id", id_col)
+        options.update({"es.mapping.id": "doc_id", "es.mapping.exclude": "doc_id"})
+    df.write.format("es").options(**options).mode("append").save(dataset_name)
+
+
+def write_static_batch(df: DataFrame, dataset_name: str, config: PipelineConfig, is_aggregated: bool = False) -> None:
+    """Write a static DataFrame (e.g. one micro-batch inside foreachBatch) to the configured sink."""
+    mode = config.sink_mode
+    if mode == "console":
         print(f"\n=== [{dataset_name}] ===")
         df.show(truncate=False)
         return
 
-    if config.sink_mode == "parquet":
+    if mode in FILE_SINK_MODES:
+        if df.isEmpty():
+            return
         dest = str(Path(config.output_dir) / dataset_name)
-        df.write.mode("append").parquet(dest)
+        getattr(df.write.mode("append"), mode)(dest)
         return
 
-    if config.sink_mode == "json":
-        dest = str(Path(config.output_dir) / dataset_name)
-        df.write.mode("append").json(dest)
+    if mode in ES_SINK_MODES:
+        # One batch feeds several writes: cache it so Kafka is not read again per write.
+        df = df.persist()
+        try:
+            if df.isEmpty():
+                return
+            write_to_elasticsearch(df, dataset_name, config.elasticsearch_url)
+            if mode == "both":
+                history = df.withColumn("emitted_at", F.current_timestamp()) if is_aggregated else df
+                history.write.mode("append").parquet(str(Path(config.output_dir) / dataset_name))
+        finally:
+            df.unpersist()
         return
 
-    if config.sink_mode == "elasticsearch":
-        es_url = config.elasticsearch_url
-        df.foreachPartition(lambda part: _send_partition_to_es(part, es_url, dataset_name))
-        return
-
-    raise ValueError(f"Unsupported sink_mode: {config.sink_mode!r}")
+    raise ValueError(f"Unsupported sink_mode: {mode!r}")
 
 
 def start_stream_sink(
@@ -76,42 +114,32 @@ def start_stream_sink(
     config: PipelineConfig,
     is_aggregated: bool = False,
 ) -> StreamingQuery:
-    """Start a Structured Streaming query writing to parquet, json, console, or elasticsearch."""
+    """Start a Structured Streaming query writing to parquet, json, console, elasticsearch or both.
+
+    Aggregates use `update` mode on Elasticsearch (live windows refresh in place thanks to the
+    deterministic ids). In `both` mode their Parquet history therefore holds every emitted
+    version with an `emitted_at` column; the latest version per key is the final window.
+    """
     checkpoint = str(Path(config.checkpoint_dir) / dataset_name)
     trigger_kwargs = {"availableNow": True} if config.run_once else {"processingTime": config.trigger_interval}
+    writer = df.writeStream.queryName(dataset_name).option("checkpointLocation", checkpoint).trigger(**trigger_kwargs)
 
-    if config.sink_mode in ("parquet", "json"):
+    if config.sink_mode in FILE_SINK_MODES:
         dest = str(Path(config.output_dir) / dataset_name)
-        return (
-            df.writeStream.queryName(dataset_name)
-            .format(config.sink_mode)
-            .outputMode("append")
-            .option("path", dest)
-            .option("checkpointLocation", checkpoint)
-            .trigger(**trigger_kwargs)
-            .start()
-        )
+        return writer.format(config.sink_mode).outputMode("append").option("path", dest).start()
 
     if config.sink_mode == "console":
-        mode = "update" if is_aggregated else "append"
         return (
-            df.writeStream.queryName(dataset_name)
-            .format("console")
-            .outputMode(mode)
+            writer.format("console")
+            .outputMode("update" if is_aggregated else "append")
             .option("truncate", "false")
-            .option("checkpointLocation", checkpoint)
-            .trigger(**trigger_kwargs)
             .start()
         )
 
-    if config.sink_mode == "elasticsearch":
-        mode = "update" if is_aggregated else "append"
+    if config.sink_mode in ES_SINK_MODES:
         return (
-            df.writeStream.queryName(dataset_name)
-            .outputMode(mode)
-            .option("checkpointLocation", checkpoint)
-            .trigger(**trigger_kwargs)
-            .foreachBatch(lambda batch_df, _bid: write_static_batch(batch_df, dataset_name, config))
+            writer.outputMode("update" if is_aggregated else "append")
+            .foreachBatch(lambda batch_df, _bid: write_static_batch(batch_df, dataset_name, config, is_aggregated))
             .start()
         )
 

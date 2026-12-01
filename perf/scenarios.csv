@@ -1,0 +1,6 @@
+scenario,num_meters,partitions,workers,processes,metadata
+S1_baseline,1000,3,1,1,data/metadata/meters_metadata.csv
+S2_medium_load,5000,3,1,1,data/metadata/meters_metadata_10k.csv
+S3_scale_partitions,5000,6,1,1,data/metadata/meters_metadata_10k.csv
+S4_scale_workers,5000,6,2,1,data/metadata/meters_metadata_10k.csv
+S5_high_load,10000,6,2,2,data/metadata/meters_metadata_10k.csv

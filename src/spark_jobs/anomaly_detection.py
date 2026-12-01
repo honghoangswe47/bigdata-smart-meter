@@ -8,6 +8,12 @@ Supports two execution patterns sharing one alert schema:
 2. `detect_anomalies_streaming`: Pure declarative Spark Structured Streaming
    anomaly detector using broadcast hourly profile baselines + voltage/drop/capacity
    thresholds (zero stateful window overhead).
+3. `missing_readings_windows` + `MissingReadingsDetector`: watermarked per-meter tumbling
+   windows that alert when a meter sent fewer readings than window length / reading
+   interval (outages). `detect_missing_readings` is the stateless variant.
+
+Units (contract C1): `kwh` is the energy in one reading interval, so profile baselines
+and the zero-drop thresholds are scaled by interval_seconds / 3600.
 """
 
 from __future__ import annotations
@@ -22,21 +28,32 @@ from src.common.rules import (
     CAPACITY_EXCEED_FACTOR,
     DEFAULT_MIN_ROLLING_SAMPLES,
     DEFAULT_ROLLING_LOOKBACK,
+    DEFAULT_WATERMARK_DELAY,
+    DEFAULT_WINDOW_DURATION,
     DEFAULT_ZSCORE_THRESHOLD,
     HIGH_SEVERITY_ZSCORE,
+    KWH_ALERT_TYPES,
     MIN_STD_EPSILON,
+    ROLLING_STD_FLOOR_FACTOR,
     VOLTAGE_HIGH_ANOMALY,
     VOLTAGE_LOW_ANOMALY,
     ZERO_DROP_EXPECTED_MIN_KWH,
     ZERO_DROP_KWH_THRESHOLD,
+    expected_readings_per_window,
+    missing_readings_tolerance,
+    parse_duration_seconds,
 )
 from src.common.schemas import build_profile_baseline_rows, get_profile_baseline_schema
 
 
-def load_profile_baselines(spark: SparkSession, profiles_path: str | Path) -> DataFrame:
-    """Load WBS 2.1.3 load_profiles.json into a broadcastable hourly baseline DataFrame."""
+def load_profile_baselines(
+    spark: SparkSession,
+    profiles_path: str | Path,
+    interval_seconds: float = 3600.0,
+) -> DataFrame:
+    """Load WBS 2.1.3 load_profiles.json as hourly baselines scaled to the reading interval."""
     data = json.loads(Path(profiles_path).read_text(encoding="utf-8"))
-    rows = build_profile_baseline_rows(data)
+    rows = build_profile_baseline_rows(data, interval_seconds=interval_seconds)
     return spark.createDataFrame(rows, schema=get_profile_baseline_schema())
 
 
@@ -75,7 +92,15 @@ def _build_anomaly_alerts_df(
     """Convert a DataFrame with `expected_kwh`, `expected_std`, `baseline_source` into alert rows."""
     has_cap = "contract_capacity_kw" in scored_df.columns
     cap_col = F.col("contract_capacity_kw") if has_cap else F.lit(None).cast("double")
-    max_interval_kwh = cap_col * F.lit((interval_minutes / 60.0) * CAPACITY_EXCEED_FACTOR)
+    hours = interval_minutes / 60.0
+    max_interval_kwh = cap_col * F.lit(hours * CAPACITY_EXCEED_FACTOR)
+    zero_expected_min = ZERO_DROP_EXPECTED_MIN_KWH * hours
+    zero_kwh_threshold = ZERO_DROP_KWH_THRESHOLD * hours
+    kafka_ts_col = (
+        F.col("kafka_timestamp")
+        if "kafka_timestamp" in scored_df.columns
+        else F.lit(None).cast("timestamp")
+    )
 
     z_expr = F.when(
         F.col("expected_kwh").isNotNull()
@@ -122,17 +147,17 @@ def _build_anomaly_alerts_df(
     kwh_alert = (
         F.when(
             F.col("expected_kwh").isNotNull()
-            & (F.col("expected_kwh") >= F.lit(ZERO_DROP_EXPECTED_MIN_KWH))
-            & (F.col("kwh") <= F.lit(ZERO_DROP_KWH_THRESHOLD)),
+            & (F.col("expected_kwh") >= F.lit(zero_expected_min))
+            & (F.col("kwh") <= F.lit(zero_kwh_threshold)),
             F.struct(
                 F.lit("sudden_zero_drop").alias("anomaly_type"),
                 F.lit("high").alias("severity"),
                 F.col("z_score").alias("alert_z_score"),
                 F.concat(
                     F.lit("near-zero kWh ("),
-                    F.round(F.col("kwh"), 4).cast("string"),
+                    F.round(F.col("kwh"), 6).cast("string"),
                     F.lit(") vs expected "),
-                    F.round(F.col("expected_kwh"), 2).cast("string"),
+                    F.round(F.col("expected_kwh"), 6).cast("string"),
                 ).alias("reason"),
             ),
         )
@@ -203,14 +228,15 @@ def _build_anomaly_alerts_df(
             F.col("event_time"),
             F.col("kwh"),
             F.col("voltage"),
-            F.round(F.col("expected_kwh"), 4).alias("expected_kwh"),
-            F.round(F.col("expected_std"), 4).alias("expected_std"),
+            F.round(F.col("expected_kwh"), 6).alias("expected_kwh"),
+            F.round(F.col("expected_std"), 6).alias("expected_std"),
             F.col("baseline_source"),
             F.col("_alert.anomaly_type").alias("anomaly_type"),
             F.col("_alert.severity").alias("severity"),
             F.col("_alert.alert_z_score").alias("z_score"),
             F.col("_alert.reason").alias("reason"),
             F.current_timestamp().alias("detected_at"),
+            kafka_ts_col.alias("kafka_timestamp"),
         )
     )
 
@@ -241,7 +267,8 @@ def detect_anomalies_rolling_batch(
 ) -> DataFrame:
     """Compute per-meter rolling z-score + threshold anomalies on a static/micro-batch DataFrame.
 
-    Uses the previous `rolling_lookback` readings per meter (`rowsBetween(-lookback, -1)`).
+    Uses the previous `rolling_lookback` readings per meter (`rowsBetween(-lookback, -1)`),
+    with the rolling std floored at ROLLING_STD_FLOOR_FACTOR x profile std.
     Falls back to hourly load-profile baselines during meter cold start (< min_rolling_samples).
     """
     with_profiles = _attach_profile_baselines(batch_df, profile_baseline_df)
@@ -264,6 +291,12 @@ def detect_anomalies_rolling_batch(
         & F.col("_roll_std").isNotNull()
         & (F.col("_roll_std") >= F.lit(MIN_STD_EPSILON))
     )
+    # Floor the rolling std at a fraction of the profile std (F.greatest skips nulls,
+    # so meters without a profile keep their raw rolling std).
+    floored_roll_std = F.greatest(
+        F.col("_roll_std"),
+        F.col("profile_expected_std") * F.lit(ROLLING_STD_FLOOR_FACTOR),
+    )
 
     scored = (
         with_rolling.withColumn(
@@ -272,7 +305,7 @@ def detect_anomalies_rolling_batch(
         )
         .withColumn(
             "expected_std",
-            F.when(use_rolling, F.col("_roll_std")).otherwise(F.col("profile_expected_std")),
+            F.when(use_rolling, floored_roll_std).otherwise(F.col("profile_expected_std")),
         )
         .withColumn(
             "baseline_source",
@@ -328,16 +361,194 @@ class StatefulRollingAnomalyDetector:
             min_rolling_samples=self.min_rolling_samples,
             interval_minutes=self.interval_minutes,
         )
+        # Materialise once: the alerts feed both the sink and the history filter.
+        alerts_df = alerts_df.localCheckpoint(eager=True)
         self.sink_fn(alerts_df, batch_id)
+
+        # A reading that raised a kWh alert goes into the history clipped to the edge of its
+        # band (expected +/- z x std), not dropped. One injected spike then moves the baseline
+        # by at most z sigma / lookback, while a real level shift (new appliance, tenant)
+        # still pulls the mean and std towards the new level, so the meter re-baselines
+        # after a few readings instead of alerting on every reading from then on.
+        flagged = (
+            alerts_df.filter(F.col("anomaly_type").isin(*sorted(KWH_ALERT_TYPES)))
+            .groupBy("meter_id", "event_time")
+            .agg(
+                F.first("expected_kwh", ignorenulls=True).alias("_clip_mean"),
+                F.first("expected_std", ignorenulls=True).alias("_clip_std"),
+                F.lit(True).alias("_flagged"),
+            )
+        )
+        band = F.lit(float(self.z_threshold)) * F.col("_clip_std")
+        clipped_kwh = F.greatest(
+            F.least(F.col("kwh"), F.col("_clip_mean") + band),
+            F.col("_clip_mean") - band,
+            F.lit(0.0),
+        )
+        has_band = F.col("_clip_mean").isNotNull() & F.col("_clip_std").isNotNull()
 
         # Keep only the latest `rolling_lookback` readings per meter to bound memory
         rank_win = Window.partitionBy("meter_id").orderBy(F.col("event_time").desc())
         keep_cols = [c for c in batch_df.columns if c != "_is_current_batch"]
         new_history = (
             combined.select(*keep_cols)
+            .join(flagged, on=["meter_id", "event_time"], how="left")
+            # No baseline to clip to (threshold-only alert): leave the reading out, as before.
+            .filter(F.col("_flagged").isNull() | has_band)
+            .withColumn("kwh", F.when(F.col("_flagged").isNotNull(), clipped_kwh).otherwise(F.col("kwh")))
+            .drop("_clip_mean", "_clip_std", "_flagged")
             .withColumn("_rn", F.row_number().over(rank_win))
             .filter(F.col("_rn") <= F.lit(self.rolling_lookback))
             .drop("_rn")
             .localCheckpoint(eager=True)
         )
         self._history_df = new_history
+
+
+def missing_readings_windows(
+    enriched_df: DataFrame,
+    interval_seconds: float,
+    window_duration: str = DEFAULT_WINDOW_DURATION,
+    watermark_delay: str = DEFAULT_WATERMARK_DELAY,
+) -> DataFrame:
+    """Per meter and tumbling window: reading count and whether the window starts with a gap.
+
+    Watermarked, so in append mode each window is emitted once, when it is final.
+    `starts_late` is true when the meter's first reading in the window arrives one interval
+    or more after the window start: either the meter (or the pipeline) started mid-window,
+    or the meter was silent across the window boundary.
+    """
+    has_ctype = "customer_type" in enriched_df.columns
+    kafka_ts = (
+        F.max("kafka_timestamp") if "kafka_timestamp" in enriched_df.columns else F.lit(None).cast("timestamp")
+    )
+    interval_ms = int(round(interval_seconds * 1000))
+    return (
+        enriched_df.withWatermark("event_time", watermark_delay)
+        .groupBy(F.window(F.col("event_time"), window_duration).alias("win"), F.col("meter_id"))
+        .agg(
+            F.count(F.lit(1)).alias("reading_count"),
+            F.min("event_time").alias("first_seen"),
+            F.first("district", ignorenulls=True).alias("district"),
+            (F.first("customer_type", ignorenulls=True) if has_ctype else F.lit("unknown")).alias("customer_type"),
+            F.sum("kwh").alias("total_kwh"),
+            F.avg("voltage").alias("avg_voltage"),
+            kafka_ts.alias("kafka_timestamp"),
+        )
+        .withColumn("window_start", F.col("win.start"))
+        .withColumn(
+            "starts_late",
+            F.col("first_seen") >= F.col("win.start") + F.expr(f"INTERVAL {interval_ms} MILLISECONDS"),
+        )
+        .drop("win")
+    )
+
+
+def missing_readings_alerts(
+    windows_df: DataFrame,
+    interval_seconds: float,
+    window_duration: str = DEFAULT_WINDOW_DURATION,
+    judge_late_start=None,
+) -> DataFrame:
+    """Alert rows for windows with reading_count < expected - tolerance.
+
+    A window that starts with a gap is judged only where `judge_late_start` (a boolean
+    Column) is true; by default it is never judged.
+    """
+    window_seconds = parse_duration_seconds(window_duration)
+    expected = expected_readings_per_window(window_seconds, interval_seconds)
+    tolerance = missing_readings_tolerance(expected)
+    judged = ~F.col("starts_late")
+    if judge_late_start is not None:
+        judged = judged | judge_late_start
+    filtered = windows_df.filter(
+        F.lit(expected >= 2) & judged & (F.col("reading_count") < F.lit(expected - tolerance))
+    )
+    return filtered.select(
+        F.col("meter_id"),
+        F.col("district"),
+        F.coalesce(F.col("customer_type"), F.lit("unknown")).alias("customer_type"),
+        F.col("window_start").alias("event_time"),
+        F.round(F.col("total_kwh"), 6).alias("kwh"),
+        F.round(F.col("avg_voltage"), 2).alias("voltage"),
+        F.lit(None).cast("double").alias("expected_kwh"),
+        F.lit(None).cast("double").alias("expected_std"),
+        F.lit("window_count").alias("baseline_source"),
+        F.lit("missing_readings").alias("anomaly_type"),
+        F.when(F.col("reading_count") <= F.lit(expected / 2.0), F.lit("high")).otherwise(F.lit("medium")).alias(
+            "severity"
+        ),
+        F.lit(None).cast("double").alias("z_score"),
+        F.concat(
+            F.col("reading_count").cast("string"),
+            F.lit(f" of {expected} expected readings in window"),
+        ).alias("reason"),
+        F.current_timestamp().alias("detected_at"),
+        F.col("kafka_timestamp"),
+    )
+
+
+def detect_missing_readings(
+    enriched_df: DataFrame,
+    interval_seconds: float,
+    window_duration: str = DEFAULT_WINDOW_DURATION,
+    watermark_delay: str = DEFAULT_WATERMARK_DELAY,
+) -> DataFrame:
+    """Streaming-safe missing-readings alerts, stateless version (WBS scope: "missing readings").
+
+    Per meter and tumbling window, expected = window length / interval; a window alerts when
+    reading_count < expected - tolerance. Every window that starts with a gap is skipped, so
+    an outage that crosses a window boundary is only seen in its first window. The pipeline
+    uses `MissingReadingsDetector`, which judges those windows too after a meter's first window.
+    Meters that send nothing in a window produce no row and are not reported.
+    Returns an empty-schema stream when the interval is longer than half the window.
+    """
+    windows = missing_readings_windows(enriched_df, interval_seconds, window_duration, watermark_delay)
+    return missing_readings_alerts(windows, interval_seconds, window_duration)
+
+
+class MissingReadingsDetector:
+    """foreachBatch judge for `missing_readings_windows` (append mode: final windows only).
+
+    A window that starts with a gap is skipped only when it is the meter's first window in
+    this run, which is when the pipeline or the meter started mid-window. Any later window
+    that starts with a gap is a meter that went silent across the window boundary, and is
+    judged like a complete one. The set of meters seen so far lives in the driver; after a
+    restart it is empty again, which is right, because the restart is a mid-window start.
+    """
+
+    def __init__(
+        self,
+        sink_fn: Callable[[DataFrame, int], None],
+        interval_seconds: float,
+        window_duration: str = DEFAULT_WINDOW_DURATION,
+    ) -> None:
+        self.sink_fn = sink_fn
+        self.interval_seconds = interval_seconds
+        self.window_duration = window_duration
+        self._seen: set[str] = set()
+
+    def process_batch(self, batch_df: DataFrame, batch_id: int) -> None:
+        if batch_df.isEmpty():
+            return
+        batch_df = batch_df.persist()
+        try:
+            spark = batch_df.sparkSession
+            seen = spark.createDataFrame([(m,) for m in self._seen] or [("",)], "meter_id string").withColumn(
+                "_seen_before", F.lit(True)
+            )
+            first_in_batch = F.row_number().over(Window.partitionBy("meter_id").orderBy("window_start")) == 1
+            flagged = (
+                batch_df.join(F.broadcast(seen), on="meter_id", how="left")
+                .withColumn("_first_window", first_in_batch & F.col("_seen_before").isNull())
+            )
+            alerts = missing_readings_alerts(
+                flagged,
+                self.interval_seconds,
+                self.window_duration,
+                judge_late_start=~F.col("_first_window"),
+            )
+            self.sink_fn(alerts, batch_id)
+            self._seen.update(r["meter_id"] for r in batch_df.select("meter_id").distinct().collect())
+        finally:
+            batch_df.unpersist()

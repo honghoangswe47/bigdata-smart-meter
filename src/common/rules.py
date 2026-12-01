@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import math
 import random
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Sequence
 
@@ -34,14 +35,70 @@ DEFAULT_SLIDE_DURATION: str = "5 minutes"
 # IEC 60038 standard operating band: 230V +/- 10% (207V - 253V)
 VOLTAGE_LOW_ANOMALY: float = 207.0
 VOLTAGE_HIGH_ANOMALY: float = 253.0
-DEFAULT_ZSCORE_THRESHOLD: float = 3.0
+# Tuned on simulator data (30/11/2026): with lookback 12, min 8 samples, floor 0.5 and
+# z 3.0, the noise in a 12-reading std estimate alone flagged about 0.65 % of normal
+# readings as spikes and another 0.65 % as drops. Lookback 30, min 12, floor 0.8 and
+# z 3.5 bring both to about 0.07 %; injected spikes (mean + 5-7 sigma) are still caught.
+DEFAULT_ZSCORE_THRESHOLD: float = 3.5
 HIGH_SEVERITY_ZSCORE: float = 5.0
-DEFAULT_ROLLING_LOOKBACK: int = 12
-DEFAULT_MIN_ROLLING_SAMPLES: int = 4
+DEFAULT_ROLLING_LOOKBACK: int = 30
+DEFAULT_MIN_ROLLING_SAMPLES: int = 12
+# Rolling std is floored at this fraction of the (interval-scaled) profile std, so a
+# short, unusually calm history cannot turn normal noise into an alert.
+ROLLING_STD_FLOOR_FACTOR: float = 0.8
 MIN_STD_EPSILON: float = 1e-4
+# Zero-drop thresholds are stated per hour and scaled by the reading interval (contract C1).
 ZERO_DROP_KWH_THRESHOLD: float = 0.005
 ZERO_DROP_EXPECTED_MIN_KWH: float = 0.25
 CAPACITY_EXCEED_FACTOR: float = 1.25
+
+
+# --- Contract C1: reading interval. `kWh` in a message = energy consumed in the interval. ---
+DEFAULT_READING_INTERVAL_SECONDS: float = 3600.0
+
+# --- Missing-readings detection (WBS scope: "missing readings") ---
+# A meter window alerts when reading_count < expected - tolerance, where
+# expected = window length / interval. Tolerance absorbs +-1 boundary jitter on long windows.
+MISSING_TOLERANCE_MIN_EXPECTED: int = 10
+MISSING_TOLERANCE_FRACTION: float = 0.10
+
+KWH_ALERT_TYPES: frozenset[str] = frozenset(
+    {"consumption_spike", "consumption_drop", "sudden_zero_drop", "capacity_exceeded"}
+)
+
+_DURATION_UNITS = {
+    "second": 1, "seconds": 1, "sec": 1, "secs": 1, "s": 1,
+    "minute": 60, "minutes": 60, "min": 60, "mins": 60, "m": 60,
+    "hour": 3600, "hours": 3600, "h": 3600,
+    "day": 86400, "days": 86400, "d": 86400,
+}
+
+
+def interval_scale(interval_seconds: float) -> float:
+    """Factor converting an hourly kWh value into energy per reading interval."""
+    if interval_seconds is None or float(interval_seconds) <= 0:
+        raise ValueError(f"interval_seconds must be positive, got {interval_seconds}")
+    return float(interval_seconds) / 3600.0
+
+
+def parse_duration_seconds(duration: str) -> float:
+    """Parse a Spark-style duration such as '5 minutes' or '30 seconds' into seconds."""
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([A-Za-z]+)\s*", str(duration))
+    if not m or m.group(2).lower() not in _DURATION_UNITS:
+        raise ValueError(f"Unsupported duration: {duration!r}")
+    return float(m.group(1)) * _DURATION_UNITS[m.group(2).lower()]
+
+
+def expected_readings_per_window(window_seconds: float, interval_seconds: float) -> int:
+    """Number of readings one meter should send in a window (0 if interval > window)."""
+    return int(math.floor(float(window_seconds) / float(interval_seconds) + 1e-9))
+
+
+def missing_readings_tolerance(expected: int) -> int:
+    """Readings that may be absent before alerting (0 for short windows)."""
+    if expected < MISSING_TOLERANCE_MIN_EXPECTED:
+        return 0
+    return max(1, int(expected * MISSING_TOLERANCE_FRACTION))
 
 
 def parse_iso_timestamp(value: Any) -> datetime | None:
@@ -206,9 +263,15 @@ def classify_anomaly(
 ) -> list[dict[str, Any]]:
     """Evaluate threshold and z-score anomaly rules on one enriched reading.
 
+    `kwh`, `expected_kwh` and `expected_std` are energy per reading interval
+    (`interval_minutes`); the zero-drop thresholds are scaled to that interval.
+
     Returns a list of anomaly alert dicts (empty if the reading is normal).
     """
     alerts: list[dict[str, Any]] = []
+    hours = interval_minutes / 60.0
+    zero_kwh_threshold = ZERO_DROP_KWH_THRESHOLD * hours
+    zero_expected_min = ZERO_DROP_EXPECTED_MIN_KWH * hours
 
     if voltage < VOLTAGE_LOW_ANOMALY:
         severity = "high" if voltage < 195.0 else "medium"
@@ -233,8 +296,8 @@ def classify_anomaly(
 
     if (
         expected_kwh is not None
-        and expected_kwh >= ZERO_DROP_EXPECTED_MIN_KWH
-        and kwh <= ZERO_DROP_KWH_THRESHOLD
+        and expected_kwh >= zero_expected_min
+        and kwh <= zero_kwh_threshold
     ):
         alerts.append(
             {
