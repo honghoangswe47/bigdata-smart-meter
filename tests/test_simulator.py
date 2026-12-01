@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROFILES = load_profiles(ROOT / "data/profiles/load_profiles.json")
 METERS = load_meters(ROOT / "data/metadata/meters_metadata.csv", limit=200)
 T0 = datetime(2026, 12, 1, 19, 0, tzinfo=timezone.utc)
-NO_FAULTS = FaultRates(anomaly=0.0, missing=0.0, invalid=0.0, late=0.0)
+NO_FAULTS = FaultRates(anomaly=0.0, missing=0.0, invalid=0.0, late=0.0, outage_per_hour=0.0)
 
 
 class FakeProducer:
@@ -58,7 +58,7 @@ class TestPayloadContract(unittest.TestCase):
             self.assertTrue(100.0 <= payload["voltage"] <= 300.0)
 
     def test_key_is_always_the_physical_meter_even_for_invalid_records(self) -> None:
-        gen = ReadingGenerator(PROFILES, interval_s=10, rates=FaultRates(0, 0, 1.0, 0), seed=3)
+        gen = ReadingGenerator(PROFILES, interval_s=10, rates=FaultRates(0, 0, 1.0, 0, outage_per_hour=0), seed=3)
         messages, truth = gen.tick(METERS, T0)
         self.assertEqual([m.key for m in messages], [m.meter_id for m in METERS])
         self.assertTrue(all(t.kind.startswith("invalid:") for t in truth))
@@ -86,7 +86,7 @@ class TestKwhScaling(unittest.TestCase):
 class TestFaultInjection(unittest.TestCase):
     def test_fault_counts_follow_rates(self) -> None:
         meters = METERS * 50  # 10,000 readings
-        rates = FaultRates(anomaly=0.04, missing=0.02, invalid=0.02, late=0.03)
+        rates = FaultRates(anomaly=0.04, missing=0.02, invalid=0.02, late=0.03, outage_per_hour=0)
         gen = ReadingGenerator(PROFILES, interval_s=10, rates=rates, seed=11)
         messages, truth = gen.tick(meters, T0)
         kinds = Counter("invalid" if t.kind.startswith("invalid:") else t.kind for t in truth)
@@ -101,7 +101,7 @@ class TestFaultInjection(unittest.TestCase):
         self.assertEqual(len(gen.drain_held()), kinds["late"])
 
     def test_injected_values_match_their_kind(self) -> None:
-        gen = ReadingGenerator(PROFILES, interval_s=60, rates=FaultRates(anomaly=1.0, missing=0, invalid=0, late=0), seed=5)
+        gen = ReadingGenerator(PROFILES, interval_s=60, rates=FaultRates(anomaly=1.0, missing=0, invalid=0, late=0, outage_per_hour=0), seed=5)
         messages, truth = gen.tick(METERS, T0)
         for msg, gt in zip(messages, truth):
             payload = json.loads(msg.value)
@@ -114,7 +114,7 @@ class TestFaultInjection(unittest.TestCase):
                 self.assertGreater(payload["voltage"], 253.0)
 
     def test_late_readings_keep_their_timestamp_and_arrive_5_to_10_minutes_later(self) -> None:
-        gen = ReadingGenerator(PROFILES, interval_s=60, rates=FaultRates(0, 0, 0, late=1.0), seed=2)
+        gen = ReadingGenerator(PROFILES, interval_s=60, rates=FaultRates(0, 0, 0, late=1.0, outage_per_hour=0), seed=2)
         messages, truth = gen.tick(METERS, T0)
         self.assertEqual(messages, [])  # every reading of this interval is held back
         self.assertEqual({(t.kind, t.event_time) for t in truth}, {("late", "2026-12-01T19:00:00.000Z")})
@@ -133,7 +133,7 @@ class TestFaultInjection(unittest.TestCase):
     def test_late_readings_still_held_are_sent_when_the_run_stops(self) -> None:
         fake = FakeProducer()
         cfg = RunConfig(topic="meter-readings", bootstrap="unused", interval_s=10, time_scale=1000.0,
-                        duration_s=0, ticks=2, rates=FaultRates(0, 0, 0, late=0.5), seed=4, start=T0, truth_path=None)
+                        duration_s=0, ticks=2, rates=FaultRates(0, 0, 0, late=0.5, outage_per_hour=0), seed=4, start=T0, truth_path=None)
         counts = run_worker(METERS[:50], PROFILES, cfg, worker_id=0, producer=fake)
         self.assertEqual(counts["sent"], 100)  # 2 ticks x 50 meters, late ones included
         self.assertGreater(counts["late"], 0)
@@ -149,6 +149,36 @@ class TestFaultInjection(unittest.TestCase):
             values = [json.loads(m.value)["kWh"] for m in msgs]
             self.assertGreaterEqual(min(values), round(STANDBY_FRACTION * mean, 6))
 
+    def test_outages_silence_a_meter_for_1_to_4_minutes(self) -> None:
+        rates = FaultRates(0, 0, 0, 0, outage_per_hour=6.0)  # ~ one outage per meter every 10 min
+        gen = ReadingGenerator(PROFILES, interval_s=10, rates=rates, seed=8)
+        silent: dict[str, list[int]] = {}
+        for tick in range(180):  # 30 simulated minutes
+            msgs, truth = gen.tick(METERS, T0 + timedelta(seconds=10 * tick))
+            sent = {m.key for m in msgs}
+            for t in truth:
+                self.assertEqual(t.kind, "outage")
+                self.assertNotIn(t.meter_id, sent)  # a silent meter sends nothing
+                silent.setdefault(t.meter_id, []).append(tick)
+            self.assertEqual(len(msgs) + len(truth), len(METERS))
+        runs = []
+        for ticks in silent.values():
+            start = prev = ticks[0]
+            for t in ticks[1:] + [None]:
+                if t != prev + 1:
+                    runs.append((start, prev))
+                    start = t
+                prev = t if t is not None else prev
+        finished = [b - a + 1 for a, b in runs if b < 179]
+        self.assertGreater(len(finished), 100)
+        self.assertTrue(all(6 <= n <= 24 for n in finished), sorted(set(finished)))  # 60-240 s at 10 s
+
+    def test_outage_rate_is_per_hour_not_per_reading(self) -> None:
+        rates = FaultRates(0, 0, 0, 0, outage_per_hour=0.5)
+        for interval in (1, 10):
+            gen = ReadingGenerator(PROFILES, interval_s=interval, rates=rates, seed=1)
+            self.assertAlmostEqual(gen.outage_p * 3600 / interval, 0.5)
+
     def test_same_seed_same_stream(self) -> None:
         a = ReadingGenerator(PROFILES, 10, FaultRates(), seed=9).tick(METERS, T0)[0]
         b = ReadingGenerator(PROFILES, 10, FaultRates(), seed=9).tick(METERS, T0)[0]
@@ -157,6 +187,8 @@ class TestFaultInjection(unittest.TestCase):
     def test_invalid_rates_rejected(self) -> None:
         with self.assertRaises(ValueError):
             FaultRates(anomaly=0.6, missing=0.3, invalid=0.3).validate()
+        with self.assertRaises(ValueError):
+            FaultRates(outage_min_s=300, outage_max_s=60).validate()
 
 
 class TestClockRateAndWorker(unittest.TestCase):

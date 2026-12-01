@@ -12,7 +12,8 @@ Decisions it implements:
 
 Injected faults (each recorded in a ground-truth CSV, so precision/recall can be measured):
   anomalies   spike, zero_drop, voltage_sag, voltage_swell
-  missing     reading skipped
+  missing     one reading skipped
+  outage      meter silent for 1-4 simulated minutes (every skipped interval is logged)
   invalid     malformed_json, negative_kwh, missing_meter, bad_voltage, bad_ts
   late        sent 5-10 minutes after its event_time (the timestamp stays true)
 
@@ -84,17 +85,31 @@ def load_profiles(path: Path) -> dict[str, Any]:
 
 @dataclass
 class FaultRates:
+    """Per-reading probabilities, plus outages per meter per simulated hour.
+
+    Outages are counted per hour, not per reading, so the same setting gives the same number
+    of outages at a 1 s and a 10 s interval.
+    """
+
     anomaly: float = 0.02
     missing: float = 0.005
     invalid: float = 0.01
     late: float = 0.01
+    outage_per_hour: float = 0.2
+    outage_min_s: float = 60.0
+    outage_max_s: float = 240.0
 
     def validate(self) -> None:
-        for name, value in vars(self).items():
+        for name in ("anomaly", "missing", "invalid", "late"):
+            value = getattr(self, name)
             if not 0.0 <= value <= 1.0:
                 raise ValueError(f"{name} rate must be in [0, 1], got {value}")
         if self.anomaly + self.missing + self.invalid > 1.0:
             raise ValueError("anomaly + missing + invalid rates must not exceed 1")
+        if self.outage_per_hour < 0:
+            raise ValueError(f"outage_per_hour must be >= 0, got {self.outage_per_hour}")
+        if not 0.0 < self.outage_min_s <= self.outage_max_s:
+            raise ValueError("outage durations must satisfy 0 < min <= max")
 
 
 @dataclass
@@ -107,7 +122,7 @@ class Message:
 class GroundTruth:
     meter_id: str
     event_time: str
-    kind: str  # e.g. spike, missing_reading, invalid:bad_ts, late
+    kind: str  # e.g. spike, missing_reading, outage, invalid:bad_ts, late
 
 
 @dataclass
@@ -131,6 +146,9 @@ class ReadingGenerator:
         self.customer_profiles = self.profiles["customer_profiles"]
         # Late readings waiting to be sent: (release event_time, message), in injection order.
         self._held: list[tuple[datetime, Message]] = []
+        # Meters in an outage: meter_id -> simulated time the outage ends.
+        self._silent_until: dict[str, datetime] = {}
+        self.outage_p = min(1.0, self.rates.outage_per_hour * self.interval_s / 3600.0)
 
     @staticmethod
     def iso(ts: datetime) -> str:
@@ -183,6 +201,18 @@ class ReadingGenerator:
         truth: list[GroundTruth] = []
 
         for meter in meters:
+            until = self._silent_until.get(meter.meter_id)
+            back_online = until is not None and event_time >= until
+            if back_online:  # the meter reports at least once before another outage can start
+                del self._silent_until[meter.meter_id]
+                until = None
+            if until is None and not back_online and self.outage_p and rng.random() < self.outage_p:
+                until = event_time + timedelta(seconds=rng.uniform(rates.outage_min_s, rates.outage_max_s))
+                self._silent_until[meter.meter_id] = until
+            if until is not None:
+                truth.append(GroundTruth(meter.meter_id, tick_iso, "outage"))
+                continue
+
             mean, std = self.expected_kwh(meter.customer_type, hour)
             kwh = self.normal_kwh(mean, std)
             voltage = rng.gauss(self.v_mean, self.v_std)
@@ -409,6 +439,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--missing-rate", type=float, default=0.005)
     p.add_argument("--invalid-rate", type=float, default=0.01)
     p.add_argument("--late-rate", type=float, default=0.01)
+    p.add_argument("--outage-rate", type=float, default=0.2,
+                   help="Outages per meter per simulated hour (0 = none)")
+    p.add_argument("--outage-min-s", type=float, default=60.0, help="Shortest outage, simulated seconds")
+    p.add_argument("--outage-max-s", type=float, default=240.0, help="Longest outage, simulated seconds")
     p.add_argument("--processes", type=int, default=1, help="Producer processes; each sends a slice of the meters")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--run-id", default=None, help="Name for the ground-truth files (default: sim-<timestamp>)")
@@ -431,7 +465,8 @@ def main(argv: list[str] | None = None) -> None:
     start = (datetime.fromisoformat(args.start.replace("Z", "+00:00")) if args.start
              else datetime.now(timezone.utc)).astimezone(timezone.utc)
     run_id = args.run_id or f"sim-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
-    rates = FaultRates(args.anomaly_rate, args.missing_rate, args.invalid_rate, args.late_rate)
+    rates = FaultRates(args.anomaly_rate, args.missing_rate, args.invalid_rate, args.late_rate,
+                       args.outage_rate, args.outage_min_s, args.outage_max_s)
     rates.validate()
     target_rate = len(meters) * args.time_scale / args.interval_seconds
     print(f"[sim] {run_id}: {len(meters)} meters, interval {args.interval_seconds}s, time-scale {args.time_scale}, "
