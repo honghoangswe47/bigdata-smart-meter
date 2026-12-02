@@ -1,0 +1,18 @@
+\begin{abstract}
+\noindent
+Smart electricity meters produce a continuous stream of small readings, and a distribution
+operator needs answers from that stream within seconds, not after a nightly batch job. This
+project builds and evaluates a complete real-time pipeline for that task on a single laptop. A
+simulator, calibrated on the UCI household power consumption dataset, streams readings from up
+to 10,000 virtual meters into Apache Kafka. Spark Structured Streaming filters invalid readings,
+takes a deterministic 10\,\% sample, joins each reading with static meter metadata, computes
+5-minute windowed consumption per meter and per district, and detects anomalies with a rolling
+z-score, fixed thresholds and a missing-readings detector. Results are written idempotently to
+Elasticsearch and Parquet and shown on four Kibana dashboards. All 53 automated tests pass. On live
+simulator data the detector found every injected spike, zero drop and voltage fault (precision
+86.9--100\,\%) and 98 of 107 outages with no false alerts. In a campaign of 5 scenarios $\times$ 3
+repeats, the pipeline kept up with every offered load up to 9,800 messages per second, with a median
+end-to-end latency of 3.2--4.9\,s. Worker CPU is the bottleneck, and the rolling anomaly query is the
+first of the seven queries that will run out of headroom as load grows.
+\end{abstract}
+\clearpage

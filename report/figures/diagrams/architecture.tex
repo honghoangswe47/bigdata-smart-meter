@@ -1,0 +1,40 @@
+% End-to-end architecture: simulator -> Kafka -> Spark (7 queries) -> ES / Parquet -> Kibana
+\begin{tikzpicture}[
+  font=\small,
+  box/.style={draw=bdnavy,thick,rounded corners=3pt,fill=white,align=center,
+              minimum height=1.2cm,inner sep=4pt,font=\footnotesize},
+  store/.style={box,draw=bdteal,fill=bdgray},
+  q/.style={draw=gray!70,rounded corners=2pt,fill=white,font=\scriptsize\ttfamily,
+            minimum width=4.4cm,inner sep=2pt,align=left},
+  arr/.style={-{Stealth[length=2.2mm]},thick},
+  lbl/.style={font=\scriptsize,align=center}
+]
+\node[box,text width=2.3cm] (sim) at (0,0) {\textbf{Meter simulator}\\ 1k--10k meters\\ faults + ground truth};
+\node[store,text width=2.3cm] (kafka) at (4.9,0) {\textbf{Kafka}\\ \texttt{meter-readings}\\ 3--6 partitions};
+
+% Spark box with the seven queries
+\node[q] (q1) at (10.6,1.65) {meter-readings-enriched};
+\node[q,below=0.08cm of q1] (q2) {meter-readings-sampled};
+\node[q,below=0.08cm of q2] (q3) {meter-readings-invalid};
+\node[q,below=0.08cm of q3] (q4) {meter-window-aggregates};
+\node[q,below=0.08cm of q4] (q5) {district-window-aggregates};
+\node[q,below=0.08cm of q5] (q6) {meter-anomaly-alerts};
+\node[q,below=0.08cm of q6] (q7) {meter-anomaly-alerts-missing};
+\begin{scope}[on background layer]
+\node[draw=bdnavy,thick,rounded corners=4pt,fill=ownerA!60,fit=(q1)(q7),inner sep=6pt] (spark) {};
+\end{scope}
+\node[lbl,below=0.1cm of spark] {\textbf{Spark Structured Streaming}\\ 7 queries, 5\,s trigger};
+
+\node[store,text width=2.3cm] (es) at (16.0,0.9) {\textbf{Elasticsearch}\\ live indices\\ + \texttt{indexed\_at}};
+\node[store,text width=2.3cm] (pq) at (16.0,-1.3) {\textbf{Parquet}\\ history};
+\node[box,text width=2.3cm] (kib) at (16.0,3.1) {\textbf{Kibana}\\ 4 dashboards};
+\node[store,text width=2.3cm] (meta) at (0,3.1) {\textbf{Static data}\\ meter metadata\\ load profiles};
+
+\draw[arr] (sim) -- node[above,lbl]{JSON,\\ key = meter\_id} (kafka);
+\draw[arr] (kafka) -- node[above,lbl]{each query\\ reads the topic} (spark.west |- kafka);
+\draw[arr,dashed] (meta) -- (sim);
+\draw[arr,dashed] (meta.east) -- node[above,lbl]{broadcast join, baselines} (meta.east -| spark.north) -- (spark.north);
+\draw[arr] (spark.east |- es) -- node[above,lbl]{bulk write} (es);
+\draw[arr] (spark.east |- pq) -- (pq);
+\draw[arr] (es) -- (kib);
+\end{tikzpicture}

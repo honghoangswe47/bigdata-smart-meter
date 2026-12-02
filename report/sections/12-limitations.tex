@@ -1,0 +1,51 @@
+% =====================================================================
+% 12. LIMITATIONS AND FUTURE WORK                            ~1 page
+% =====================================================================
+\section{Limitations and Future Work}\label{sec:limitations}
+
+\subsection{Limitations}
+\begin{itemize}
+  \item \textbf{Simulated data.} The profiles come from one household; commercial and industrial
+        shapes are scaled from it, and noise is Gaussian. Real fleets have more varied, correlated
+        behaviour (weather, holidays), which would make the z-score detector raise more false alerts.
+  \item \textbf{Single node.} Everything ran on one laptop with one broker and one search node, so
+        fault tolerance (broker or node failure) and network costs were not measured.
+  \item \textbf{Rolling baseline measured in readings.} The z-score history is the last 30 readings,
+        whatever time they span. With long reading intervals it covers hours and lags the daily load
+        curve, which produced a burst of false spike alerts in the morning ramp of the dashboard
+        demonstration (\cref{sec:storage}).
+  \item \textbf{Detector state lives in the driver.} The rolling history and the set of seen meters
+        are kept between batches by the driver, not in Spark's checkpointed state store. After a restart
+        the rolling detector falls back to the profile baseline until 12 readings per meter have
+        arrived, and the missing-readings detector treats every meter's first window as new.
+  \item \textbf{Silent meters.} A meter that sends nothing for a whole window produces no window row,
+        so the missing-readings detector cannot see it in that window. With outages of up to four minutes
+        this did not occur, but a dead meter would only be reported when it comes back.
+  \item \textbf{Sampling.} A 10\,\% uniform sample is not accurate per district because of the
+        heavy-tailed load (\cref{sec:results-sampling}).
+  \item \textbf{Security.} Elasticsearch security is off and ports are bound to localhost only; this is
+        not a production configuration.
+\end{itemize}
+
+\subsection{Future Work}
+\begin{enumerate}
+  \item \textbf{Read Kafka once.} The seven queries each read and parse the same topic. One source query
+        with a single \cmd{foreachBatch} that writes every output would remove six of the seven reads and
+        parses. The cost is coupling: one slow output would delay all of them.
+  \item \textbf{Incremental rolling statistics.} Keep a running count, mean and sum of squares per meter
+        \parencite{welford1962variance} in Spark's state store
+        (\cmd{applyInPandasWithState}), instead of re-joining 30 readings per meter every batch. The cost
+        would then depend on the batch size only, and the state would survive restarts.
+  \item \textbf{Time-based baseline.} Define the history as a time span (for example the last
+        30 minutes) or compare with the same hour of previous days, so the baseline follows the daily
+        cycle at any reading interval.
+  \item \textbf{Detect dead meters.} Compare the set of meters seen in a window with the metadata, so a
+        meter that is silent for a whole window is reported too.
+  \item \textbf{Stratified sampling.} Sample per customer type (or with a higher rate for industrial
+        meters) to make district-level estimates usable.
+  \item \textbf{Find the limit.} Run higher loads, and spread the stack over several machines (Kafka and
+        Spark on one, Elasticsearch on another), as the original plan allowed.
+  \item \textbf{Tune the trigger.} A 10\,s trigger halves the per-batch overhead of the seven queries at
+        the cost of about 2.5\,s more average latency; the right value depends on how fresh the dashboards
+        must be.
+\end{enumerate}

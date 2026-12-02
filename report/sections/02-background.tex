@@ -1,0 +1,67 @@
+% =====================================================================
+% 2. BACKGROUND: STREAM PROCESSING CONCEPTS                  ~2 pages
+% =====================================================================
+\section{Background: Stream Processing Concepts}\label{sec:background}
+
+\subsection{Distributed Log: Apache Kafka}
+Kafka stores a stream as a \emph{topic}: an append-only log split into \emph{partitions}
+\parencite{kreps2011kafka}. A producer chooses the partition of each record from its key, so all
+records with the same key land in the same partition and keep their order. A consumer tracks its
+position in each partition as an \emph{offset}, so it can re-read the log after a failure. Partitions
+are also the unit of parallelism: a topic with $P$ partitions can be read by at most $P$ parallel
+tasks of one consumer. Each record carries a timestamp; by default it is the producer's send time
+(\emph{CreateTime}), which this project uses to measure end-to-end latency.
+
+\subsection{Micro-Batch Stream Processing: Spark Structured Streaming}
+Apache Spark is a distributed engine that splits a job into tasks over partitions of the data and
+runs them on executor cores of the worker nodes \parencite{zaharia2016spark}. Structured Streaming
+treats a stream as an unbounded table and runs the same DataFrame query on it incrementally
+\parencite{armbrust2018structured}. By default it works in \emph{micro-batches}: at every trigger (5\,s
+in this project) the driver reads the new Kafka offsets, plans a batch over them and runs it. Offsets
+and operator state are written to a \emph{checkpoint}, so a restarted query continues where it stopped.
+Each streaming query reads its source independently; a pipeline with seven queries therefore reads the
+same Kafka records seven times. The \cmd{foreachBatch} sink hands each micro-batch to user code as a
+normal DataFrame, which allows writing to systems that have no streaming sink and keeping custom state
+between batches.
+
+\subsection{Event Time, Windows and Watermarks}
+A reading has two times: the \emph{event time} at which the meter measured it, and the
+\emph{processing time} at which the pipeline sees it. Network delays and buffering make readings
+arrive late and out of order, so aggregations must be grouped by event time
+\parencite{akidau2015dataflow}. A \emph{tumbling window} groups events into fixed, non-overlapping
+intervals (here 5 minutes). Because a late reading could still update any past window, a stateful
+query would have to keep every window forever. A \emph{watermark} bounds this: it trails the largest
+event time seen by a fixed delay (here 2 minutes). Windows that end before the watermark are final;
+they are emitted and their state is dropped, and readings older than the watermark are discarded. The
+delay trades completeness against latency and memory.
+
+\subsection{Sampling a Stream}
+When a stream is too large to analyse in full, a sample can answer many questions approximately
+\parencite{leskovec2020mmds}. Two kinds are relevant here. \emph{Reservoir sampling} keeps a uniform
+random sample of fixed size $k$ from a stream of unknown length \parencite{vitter1985reservoir}.
+\emph{Hash-based sampling} keeps every record whose key hashes into a chosen fraction of buckets. With
+the meter id as the key, it keeps \emph{all} readings of about 10\,\% of the meters rather than 10\,\%
+of all readings, so per-meter questions such as a meter's daily profile can still be answered from the
+sample. It is stateless and deterministic, which suits a distributed stream.
+
+\subsection{Anomaly Detection on Streams}
+Anomaly detection finds observations that do not fit the expected behaviour
+\parencite{chandola2009anomaly}. Two families are used here. \emph{Rule-based} detectors compare a
+value with fixed limits, such as the normal supply voltage band of 230\,V $+10\,\%/-10\,\%$
+(207--253\,V) from \textcite{iec60038}. \emph{Statistical} detectors compare a value with a baseline
+learned from the data. The rolling z-score
+\begin{equation}
+  z_t = \frac{x_t - \bar{x}_{t,n}}{s_{t,n}}
+\end{equation}
+measures how many standard deviations a reading $x_t$ lies from the mean $\bar{x}_{t,n}$ of the same
+meter's previous $n$ readings, with sample standard deviation $s_{t,n}$. A reading with
+$|z_t|$ above a threshold is flagged. The baseline adapts to each meter, but needs per-meter state
+across micro-batches.
+
+\subsection{Search and Analytics Store: Elasticsearch and Kibana}
+Elasticsearch stores JSON documents in indices that are split into shards, and builds an inverted
+index and columnar doc values for each field, so it can filter and aggregate millions of documents in
+milliseconds \parencite{gormley2015elasticsearch}. New documents become searchable after a
+\emph{refresh} (every second by default), which makes it a near-real-time store. Writing a document
+with an existing \field{\_id} replaces it, which this project uses to make the output idempotent.
+Kibana is the visualisation front end of Elasticsearch.

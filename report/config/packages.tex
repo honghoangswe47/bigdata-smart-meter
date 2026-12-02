@@ -1,0 +1,54 @@
+% =====================================================================
+%  PACKAGES
+% =====================================================================
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[english]{babel}
+\usepackage{csquotes}
+\usepackage[a4paper,margin=2.5cm,headheight=14pt,marginparwidth=2cm]{geometry}
+\usepackage{setspace}
+\usepackage{ifthen}
+\usepackage{amsmath}
+
+% Tables and figures
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{longtable}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+
+% Colours, diagrams, code
+\usepackage[table]{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc,fit,backgrounds,decorations.pathreplacing}
+\usepackage{listings}
+
+% Layout helpers
+\usepackage{fancyhdr}
+\usepackage{enumitem}
+\usepackage{titlesec}
+
+% Draft notes (disabled automatically when \draftfalse)
+\ifdraft
+  \usepackage[textsize=footnotesize]{todonotes}
+\else
+  \usepackage[disable]{todonotes}
+\fi
+
+% Bibliography: APA (default) or Harvard, selected in settings.tex
+\ifthenelse{\equal{\CitationStyle}{harvard}}{%
+  \usepackage[backend=biber,style=authoryear,maxcitenames=2,uniquename=false,
+              dashed=false,giveninits=true,url=true,doi=true]{biblatex}%
+}{%
+  \usepackage[backend=biber,style=apa]{biblatex}%
+}
+
+% Links last
+\usepackage[hidelinks]{hyperref}
+\usepackage[nameinlink,capitalise]{cleveref}

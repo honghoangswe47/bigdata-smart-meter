@@ -1,0 +1,66 @@
+% =====================================================================
+% 7. STORAGE AND VISUALISATION                               ~2 pages
+% =====================================================================
+\section{Storage and Visualisation}\label{sec:storage}
+
+\subsection{Elasticsearch Sink}
+Every query writes its micro-batches to Elasticsearch inside \cmd{foreachBatch}, using the batch
+writer of the Elasticsearch--Hadoop connector \parencite{elastic2026eshadoop}. The connector's own
+streaming sink could not be used: version 9.5 is built against Spark 3.4 and fails on Spark 3.5 with
+a \texttt{NoSuchMethodError}. Writing batch by batch has two further advantages: the connector retries
+rejected bulk items, and the same batch can also be appended to Parquet (\cmd{--sink both}).
+
+Three measures make the output correct and fast to query:
+\begin{itemize}
+  \item \textbf{Idempotent ids} (contract C3). Each document's \field{\_id} is derived from its key,
+        so a window that is re-emitted every batch until it closes, or a batch that is replayed after a
+        restart, overwrites the same document. In a six-minute test run, windows were re-emitted up to
+        24 times, and the indices held 20,089 readings and 1,495 meter windows with \textbf{no duplicate
+        ids}.
+  \item \textbf{Index templates} (contract C4). A setup script creates one template per output: ids,
+        districts, customer and alert types as \texttt{keyword}, times as \texttt{date}, one shard and
+        no replica on the single node, and a 1\,s refresh interval.
+  \item \textbf{Ingest timestamp} (contract C2). Each template routes documents through an ingest
+        pipeline that sets \field{indexed\_at} to the time Elasticsearch received them. Together with
+        \field{kafka\_timestamp} it gives the end-to-end latency of every reading.
+\end{itemize}
+
+\subsection{Parquet History}
+With \cmd{--sink both}, each output is also appended to a Parquet dataset under \file{output/}. The
+accuracy analyses in \cref{sec:results} read these files with batch Spark, independently of
+Elasticsearch.
+
+\subsection{Kibana Dashboards (WBS 2.5.1)}
+Four dashboards answer the analytics questions of \cref{tab:questions}. They are created by a script
+and exported to \file{kibana/saved\_objects.ndjson}, so they can be re-imported into an empty Kibana
+with one command. \Cref{fig:kibana-live,fig:kibana-top,fig:kibana-anomalies,fig:kibana-profile} show
+them during a demonstration run with 1,000 meters, in which the simulated clock ran one day in 24
+minutes.
+\begin{enumerate}
+  \item \textbf{Live load} (Q1): district energy per 5-minute window over time, active meters and the
+        reading rate.
+  \item \textbf{Top consumers} (Q2): the ten meters with the highest energy per window, split by customer
+        type.
+  \item \textbf{Anomalies} (Q3): alerts over time by type, the severity breakdown, alerts per district
+        and a table of the latest alerts with their reason.
+  \item \textbf{Load by district and daily profile} (Q4): mean energy by hour of day per customer type,
+        and a comparison of districts.
+\end{enumerate}
+
+The demonstration also exposed a weakness of the rolling detector. Here each meter reports every 15
+simulated minutes, so a history of 30 readings spans 7.5 hours of the daily cycle. During the
+morning ramp (05:00--08:00 UTC; the screenshots show local time, UTC+7), consumption rises faster than
+such a baseline follows: the detector raised 825 spike alerts in those three hours, while only 52
+spikes were injected (right end of the time chart in \cref{fig:kibana-anomalies}). At the 10\,s interval
+used in the accuracy tests, 30 readings cover 5 minutes and the effect does not occur. The history should
+therefore be defined as a time span shorter than the daily cycle, not as a number of readings
+(\cref{sec:limitations}).
+
+\evidencefig{figures/screenshots/kibana-live-load.png}{Dashboard 1, Live load: energy per district
+and 5-minute window}{fig:kibana-live}
+\evidencefig{figures/screenshots/kibana-top-consumers.png}{Dashboard 2, Top consumers by window and
+customer type}{fig:kibana-top}
+\evidencefig{figures/screenshots/kibana-anomalies.png}{Dashboard 3, Anomalies by type, severity and
+district}{fig:kibana-anomalies}
+\evidencefig{figures/screenshots/kibana-daily-profile.png}{Dashboard 4, Daily load profile by
+customer type and load by district}{fig:kibana-profile}

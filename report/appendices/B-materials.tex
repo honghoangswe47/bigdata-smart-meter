@@ -1,0 +1,30 @@
+% =====================================================================
+% APPENDIX B - INDEX OF PRACTICAL MATERIALS
+% =====================================================================
+\section{Index of Practical Materials}\label{app:materials}
+\Cref{tab:files} lists the main parts of the source code repository submitted with this report.
+
+\begin{table}[htbp]\centering
+\caption{Main contents of the repository}\label{tab:files}
+\small
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+\textbf{Path} & \textbf{Content}\\
+\midrule
+\file{compose.yaml}, \file{.env}, \file{docker/} & Docker Compose stack, versions and resource limits\\
+\file{src/ingestion/simulator.py} & Meter simulator and Kafka producer\\
+\file{src/profiles/}, \file{data/} & Load-profile derivation, profiles, meter metadata\\
+\file{src/spark\_jobs/} & Spark pipeline: filter, enrichment, sampling, windows, anomaly detection, sinks\\
+\file{src/common/rules.py} & All thresholds and defaults in one place\\
+\file{scripts/} & Stack check, Elasticsearch and Kibana setup, pipeline launcher\\
+\file{kibana/saved\_objects.ndjson} & The four dashboards\\
+\file{tests/} & Unit, simulator and PySpark functional tests\\
+\file{perf/} & Performance harness, scenarios, campaign log and \file{benchmarks.csv} (15 runs)\\
+\file{src/analysis/} & Accuracy, sampling, benchmark and per-query analysis scripts\\
+\file{docs/} & Requirements, interface contract, test plan, test and performance results\\
+\file{report/} & This report (LaTeX sources)\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\todoAll{Add the link to the project video and to the submitted repository or archive.}

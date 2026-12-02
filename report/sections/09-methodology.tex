@@ -1,0 +1,88 @@
+% =====================================================================
+% 9. EVALUATION METHODOLOGY                                  ~1.5 pages
+% =====================================================================
+\section{Evaluation Methodology}\label{sec:method}
+
+The evaluation has three parts: automated functional tests, detection and sampling accuracy against
+ground truth, and a performance campaign. \Cref{tab:experiments} gives an overview; the exact commands
+are in Appendix~\ref{app:commands}.
+
+\begin{table}[htbp]\centering
+\caption{Overview of the evaluation}\label{tab:experiments}
+\small
+\begin{tabularx}{\linewidth}{@{}lXXl@{}}
+\toprule
+\textbf{Part} & \textbf{Goal} & \textbf{Data and tools} & \textbf{Results}\\
+\midrule
+Functional tests & Each analytics step computes exactly the expected result & pytest, PySpark local mode, hand-made inputs & \cref{sec:results-functional}\\
+Detection accuracy & Precision and recall of each alert type & Simulator and mock generator with ground truth; \file{anomaly\_accuracy.py} & \cref{sec:results-accuracy}\\
+Sampling accuracy & Error of totals estimated from the 10\,\% sample & Parquet outputs; \file{sampling\_accuracy.py} & \cref{sec:results-sampling}\\
+Performance & Throughput, latency, lag and resource use under load & 5 scenarios $\times$ 3 repeats; \file{perf/} harness & \cref{sec:results-perf}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Functional Tests}
+Seven test groups (FT-01 to FT-07) cover each stage, from profile derivation to the end-to-end
+pipeline. The Spark tests feed small, hand-made inputs to the real pipeline functions and compare
+every output row with a manually computed value. Streaming behaviour, such as a late reading arriving
+after the watermark, is tested with a file-stream source that receives one file per micro-batch. All
+tests run in the Spark container with one command.
+
+\subsection{Detection and Sampling Accuracy}
+Every injected fault is logged with its meter, event time and kind. An alert counts as a true
+positive if a fault of a matching kind exists for the same meter at the same event time (for missing
+readings: inside the alerted window). \emph{Precision} is the share of alerts explained by an injected
+fault, and \emph{recall} the share of injected faults that raised an alert. An outage counts as found if
+any of its silent intervals is inside an alerted window. Only windows that are fully closed and fully
+inside the run are scored, because the first and last windows of a run are partial by construction.
+Sampling accuracy compares, per 5-minute window and district, the sample total scaled by $1/r$ with the
+full total from the enriched output.
+
+\subsection{Performance Campaign}
+\Cref{tab:scenarios} lists the scenarios. Each changes one factor relative to a previous one, so its
+effect can be isolated. Each meter sends one reading per second, so the offered load in messages per
+second equals the number of meters.
+
+\begin{table}[htbp]\centering
+\caption{Performance scenarios}\label{tab:scenarios}
+\small
+\begin{tabular}{@{}lrrrl@{}}
+\toprule
+\textbf{Scenario} & \textbf{Meters} & \textbf{Partitions} & \textbf{Workers} & \textbf{Question}\\
+\midrule
+S1 baseline & 1,000 & 3 & 1 & Reference point\\
+S2 medium load & 5,000 & 3 & 1 & Effect of 5$\times$ load\\
+S3 scale partitions & 5,000 & 6 & 1 & Effect of more partitions (vs S2)\\
+S4 scale workers & 5,000 & 6 & 2 & Effect of a second worker (vs S3)\\
+S5 high load & 10,000 & 6 & 2 & Double load on the scaled setup (vs S4)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Procedure.} One script runs a scenario end to end: (1) reset: fresh Spark containers with
+the scenario's number of workers, a new topic with its number of partitions, empty indices and
+checkpoints; (2) start the full pipeline with all seven queries, reading from the latest offsets;
+(3) start the simulator; (4) wait 60\,s of warm-up, then measure for 300\,s; (5) collect the metrics
+into one CSV row. A campaign script runs all scenarios three times, interleaved (S1--S5, then again
+twice), so that slow drift of the laptop's state affects every scenario equally. Kibana was stopped and
+no other work ran on the laptop. We report the median of the three repeats.
+
+\paragraph{Metrics.}
+\begin{itemize}
+  \item \textbf{Throughput}: Kafka records committed per second by a query, from the offsets in
+        Spark's progress events. Compared with the \emph{offered} rate measured at the simulator, it
+        gives the \emph{keep-up ratio}; below 0.95 a query falls behind.
+  \item \textbf{End-to-end latency}: percentiles (p50, p95) of
+        $\field{indexed\_at} - \field{kafka\_timestamp}$ over the enriched readings of the measured window,
+        computed by Elasticsearch. It includes Kafka, the trigger wait, processing, the bulk write and the
+        index refresh.
+  \item \textbf{Consumer lag}: Kafka log-end offsets minus the offsets each query has finished, sampled
+        every 5\,s. Spark does not commit offsets to a Kafka consumer group, so the standard lag tool shows
+        nothing and the lag is computed from the progress events. Since a 5\,s trigger leaves about 5\,s
+        of data waiting by design, the \emph{growth} of the lag, not its level, signals overload.
+  \item \textbf{Resources}: CPU and memory of the Spark worker and driver containers from
+        \cmd{docker stats}, every 5\,s, averaged over the measured window. 100\,\% CPU is one core.
+  \item \textbf{Per-query breakdown}: the seven queries read the topic independently, so throughput,
+        batch duration and lag are also computed for each query; the slowest one sets the limit.
+\end{itemize}
