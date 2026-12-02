@@ -1,0 +1,109 @@
+% =====================================================================
+% 6. STREAM ANALYTICS DESIGN                                 ~3 pages
+% =====================================================================
+\section{Stream Analytics Design}\label{sec:analytics}
+
+The Spark application (\file{src/spark\_jobs/pipeline.py}) reads \topic{meter-readings} and builds
+the outputs in four stages: ingest and filter, enrichment, sampling and windowing, and anomaly
+detection. Every output is a separate streaming query with its own checkpoint, all with a 5\,s
+processing-time trigger. \Cref{fig:dataflow} shows how the queries derive from each other.
+
+\begin{figure}[htbp]\centering
+\resizebox{\linewidth}{!}{\input{figures/diagrams/dataflow}}
+\caption{Logical data flow inside the Spark job. Each leaf is one streaming query and one output index.}
+\label{fig:dataflow}
+\end{figure}
+
+\subsection{Ingest, Parse and Filter (WBS 2.4.1)}
+Each Kafka value is parsed against an explicit schema. A reading is valid only if every rule of
+\cref{sec:requirements} holds; the first failing rule becomes its \field{invalid\_reason}
+(for example \texttt{malformed\_json}, \texttt{kwh\_out\_of\_range}, \texttt{invalid\_timestamp}).
+Valid and invalid rows are split into two DataFrames, and the invalid ones go to their own index
+with the raw value, so that bad data can be inspected instead of disappearing. The field \field{kWh}
+is also accepted in lower case, and the Kafka timestamp is carried along as
+\field{kafka\_timestamp}.
+
+\subsection{Integration with Static Metadata (WBS 2.4.4)}
+Valid readings are enriched with the meter's customer type, contract capacity and tariff group by a
+stream-static join with the metadata file. The metadata is small (10,000 rows, about 0.4\,MB), so it
+is broadcast to every executor and the join needs no shuffle. It is a \emph{left outer} join: a reading
+from an unknown meter keeps its own district, gets \field{customer\_type} = \texttt{unknown} and
+\field{metadata\_matched} = false. The stage also adds \field{hour\_of\_day} (UTC) for the daily
+profile. The result is the \topic{meter-readings-enriched} output, which every later stage reads.
+
+\subsection{Sampling (WBS 2.4.2)}
+The sampled output uses hash-by-meter sampling with rate $r = 0.10$. A reading is kept if
+\[
+  \text{pmod}\bigl(\text{xxhash64}(\field{meter\_id}),\, 1000\bigr) < 1000 \cdot r .
+\] The decision
+depends only on the meter id, so it is the same on every executor, in every batch and after a
+restart, and it keeps every reading of the selected meters. Totals estimated from the sample are scaled
+up by $1/r$. A reservoir sampler \parencite{vitter1985reservoir} of fixed size is also implemented for
+batch use, but it is not used in the stream, because a uniform reservoir needs global state across
+partitions and batches.
+
+\subsection{Windowed Aggregation with Watermark (WBS 2.4.3)}
+Two queries aggregate the enriched stream in 5-minute tumbling windows on \field{event\_time}, with a
+2-minute watermark:
+\begin{itemize}
+  \item per meter, for question Q2 (\topic{meter-window-aggregates}): total, mean, minimum and
+        maximum energy, voltage statistics and the reading count;
+  \item per district, for question Q1 (\topic{district-window-aggregates}): total and mean energy,
+        the largest single reading, mean voltage, the number of active meters (approximate distinct
+        count) and the reading count.
+\end{itemize}
+Both run in \emph{update} mode: a window's running result is written every batch and overwritten in
+Elasticsearch by its deterministic id until the watermark passes the window end. The dashboards
+therefore show the current window filling up, and the last version of each window is final.
+
+\subsection{Anomaly Detection (WBS 2.4.5)}
+Anomalies are found by three mechanisms, summarised in \cref{tab:alerts}. All alerts share one schema
+(meter, time, value, expected value, z-score, type, severity and a readable reason).
+
+\begin{table}[htbp]\centering
+\caption{Alert types and rules ($h$ = reading interval in hours; $\mu$, $\sigma$ = expected energy and spread)}\label{tab:alerts}
+\small
+\begin{tabularx}{\linewidth}{@{}lXl@{}}
+\toprule
+\textbf{Type} & \textbf{Rule} & \textbf{Severity}\\
+\midrule
+\texttt{voltage\_sag} / \texttt{\_swell} & Voltage $<207$\,V / $>253$\,V (IEC~60038) & high below 195 / above 265\,V\\
+\texttt{consumption\_spike} / \texttt{\_drop} & Rolling z-score $\geq 3.5$ / $\leq -3.5$ & high at $|z|\geq 5$\\
+\texttt{sudden\_zero\_drop} & Energy $\leq 0.005\,h$ while $\mu \geq 0.25\,h$ & high\\
+\texttt{capacity\_exceeded} & Energy $>$ contract kW $\times\, h \times 1.25$ & high\\
+\texttt{missing\_readings} & Fewer readings in a closed 5-min window than expected minus a tolerance & high if $\leq$ half arrived\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Threshold rules.} Voltage, zero-drop and capacity rules are stateless and checked on every
+reading. The zero-drop and capacity limits scale with the reading interval (contract C1).
+
+\paragraph{Rolling z-score.} The statistical detector compares each reading with the same meter's
+last $n=30$ readings. Spark has no built-in operator for a per-key rolling history that spans
+micro-batches, so the detector runs in \cmd{foreachBatch} and keeps the history as a DataFrame between
+batches. For each batch it:
+\begin{enumerate}
+  \item unions the batch with the stored history and ranks each meter's readings by time;
+  \item computes, for each new reading, the mean $\bar{x}$ and standard deviation $s$ of the previous
+        30 readings; if fewer than 12 exist, it falls back to the hourly profile of the customer type;
+  \item floors the deviation at $0.8\,\sigma_{\text{profile}}$, so that a meter with a very steady recent
+        history does not alert on tiny changes, and flags $|z| \geq 3.5$;
+  \item stores the newest 30 readings per meter as the new history. An alerted reading is stored
+        \emph{clipped} to $\bar{x} \pm 3.5\,s$: a single spike barely moves the baseline, but a meter
+        whose usage really changes level re-baselines within about 5 readings.
+\end{enumerate}
+These settings came from the evaluation. With the first settings (12 readings, $z \geq 3$, floor 0.5),
+the noisy deviation of so few samples flagged about 0.65\,\% of normal readings in each direction.
+Leaving alerted readings out of the history, as the first version did, froze the baseline after a real
+level shift and caused 8,128 spike alerts in one run.
+
+\paragraph{Missing readings.} A meter that stops reporting produces no rows, so it cannot be found by
+looking at readings. Instead, a query counts each meter's readings per closed 5-minute window and
+compares the count with the expected $300\,\text{s}/\text{interval}$. With a 10\,s interval, 30 readings
+are expected and up to 10\,\% (3) may be missing, so an alert means at least 4 readings, 40 seconds of
+silence, are gone: an outage, not the occasional lost reading. A window whose first reading arrives
+late is ambiguous: the meter may have been silent, or the pipeline may have started mid-window. The
+detector keeps the set of meters it has already seen and skips such a window only if it is the meter's
+first window in this run. The first version skipped every late-starting window and therefore missed
+all outages that crossed a window boundary.

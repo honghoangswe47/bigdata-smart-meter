@@ -1,0 +1,33 @@
+% =====================================================================
+% 8. EXPERIMENTAL ENVIRONMENT                                ~0.5 page
+% =====================================================================
+\section{Experimental Environment}\label{sec:environment}
+
+All experiments ran on one laptop. The simulator, Kafka, Spark and Elasticsearch shared its CPUs
+during the performance runs; \cref{sec:perf-limits} discusses what this means for the results.
+
+\begin{table}[htbp]\centering
+\caption{Hardware and software used in the experiments}\label{tab:environment}
+\small
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+\textbf{Item} & \textbf{Value}\\
+\midrule
+Host & Apple MacBook Pro 14-inch (Apple M4 Pro, 14 CPU cores, 24\,GB RAM), macOS 27.2\\
+Container runtime & Docker Desktop (Docker Engine 29.6), Linux VM with 12 CPUs and 16\,GB memory\\
+Kafka & Apache Kafka 4.3.2, 1 broker, KRaft mode; topic with 3 or 6 partitions\\
+Spark & Apache Spark 3.5.9 standalone (Python 3.10, Java 17); driver on the master container;
+        1 or 2 workers with 2 cores and 2\,GB each\\
+Connectors & \texttt{spark-sql-kafka-0-10\_2.12:3.5.9}, \texttt{elasticsearch-spark-30\_2.12:9.5.6}\\
+Elasticsearch / Kibana & 9.5.6, single node, 2\,GB memory limit (Kibana stopped during performance runs)\\
+Simulator and tools & Python 3.12, \cmd{confluent-kafka}\\
+Tests & pytest 9.2, PySpark in local mode (\texttt{local[2]}) inside the Spark image\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Under load, the whole stack used about 7.3\,GB of memory with one worker (Kafka 0.7, Spark driver 1.8,
+worker 1.9, Elasticsearch 1.7 and Kibana 1.2\,GB) and 3.6\,GB idle. Docker therefore needs at least
+8\,GB, and 10\,GB with two workers.
+\todoA{Run the stack once on the partner's Windows laptop (WBS 2.2.2) and add one line with its
+specification and result here.}

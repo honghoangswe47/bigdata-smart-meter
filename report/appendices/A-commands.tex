@@ -1,0 +1,51 @@
+% =====================================================================
+% APPENDIX A - COMMANDS (reproducibility)
+% All commands run from the repository root.
+% =====================================================================
+\section{Commands Used in the Experiments}\label{app:commands}
+
+\subsection{Start the Stack and the Pipeline}
+\begin{lstlisting}
+docker compose up -d                                           # Kafka, Spark, Elasticsearch, Kibana
+docker compose run --rm tools python scripts/check_stack.py    # every service must show PASS
+docker compose run --rm tools python scripts/setup_kibana.py --from-file   # 4 dashboards
+docker compose exec spark-master bash scripts/run_pipeline.sh  # pipeline, Ctrl+C to stop
+docker compose run --rm tools python -m src.ingestion.simulator --num-meters 1000 --duration 600
+\end{lstlisting}
+
+\subsection{Functional Tests}
+\begin{lstlisting}
+docker compose run --rm spark-test          # 53 tests: unit, simulator, PySpark functional
+\end{lstlisting}
+
+\subsection{Detection and Sampling Accuracy (Mock Stream)}
+\begin{lstlisting}
+python -m src.harness.mock_stream_generator --stream-dir tmp_eval/s60/in --num-meters 200 \
+  --num-batches 12 --step-minutes 1 --interval-seconds 60 --missing-rate 0.02 --seed 42 \
+  --ground-truth tmp_eval/s60/ground_truth.csv
+docker compose run --rm spark-test python3 src/spark_jobs/pipeline.py --source file \
+  --input-dir tmp_eval/s60/in --sink parquet --run-once --interval-seconds 60 \
+  --output-dir tmp_eval/s60/out --checkpoint-dir tmp_eval/s60/chk
+docker compose run --rm spark-test python3 -m src.analysis.anomaly_accuracy \
+  --output-dir tmp_eval/s60/out --ground-truth tmp_eval/s60/ground_truth.csv \
+  --until 2026-11-20T19:05:00Z
+docker compose run --rm spark-test python3 -m src.analysis.sampling_accuracy \
+  --output-dir tmp_eval/s60/out
+\end{lstlisting}
+
+\subsection{Live Detection Check}
+\begin{lstlisting}
+docker compose exec spark-master bash scripts/run_pipeline.sh --sink both
+docker compose run --rm tools python -m src.ingestion.simulator --num-meters 1000 \
+  --interval-seconds 10 --duration 540 --outage-rate 1.0
+docker compose run --rm spark-test python3 -m src.analysis.anomaly_accuracy \
+  --output-dir output/cluster --ground-truth perf/ground_truth/<run>.csv
+\end{lstlisting}
+
+\subsection{Performance Campaign and Analysis}
+\begin{lstlisting}
+bash perf/run_scenario.sh S1_baseline 1       # one run: reset, pipeline, 60 s warm-up, 300 s measured
+bash perf/run_campaign.sh                     # all 5 scenarios x 3 repeats, about 1 h 45 min
+docker compose --profile '*' run --rm --no-deps spark-test python3 -m src.analysis.analyze_results \
+  --input-csv perf/results/benchmarks.csv --output-dir output/analysis --runs-dir perf/results
+\end{lstlisting}

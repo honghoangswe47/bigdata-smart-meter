@@ -1,0 +1,67 @@
+% =====================================================================
+% 11. PERFORMANCE AND BOTTLENECK ANALYSIS                    ~2 pages
+% =====================================================================
+\section{Performance and Bottleneck Analysis}\label{sec:perf-analysis}
+
+\subsection{Throughput: the Pipeline Kept Up Everywhere}
+Processed throughput equals the offered load within 0.1\,\% in every scenario and for all seven queries
+(\cref{fig:throughput}). The pipeline sustained 9,800 readings per second, the requirement's upper
+target, on one laptop. The campaign therefore did not find the maximum throughput: what limited
+throughput was the simulator's rate, not the pipeline.
+
+\subsection{Lag Is the Trigger Interval, Not a Backlog}
+The consumer lag ranged from 4,219 to 49,078 messages, which looks large, but in every scenario it was
+about 5 seconds of data (4.3--5.7\,s, \cref{fig:latency}). This follows from the micro-batch model: each
+batch fixes its end offsets when it starts, and readings that arrive meanwhile wait for the next batch,
+so the steady-state lag is about one trigger interval times the rate. A query that falls behind would
+show lag that grows over time; none did.
+
+\subsection{Latency Grows Slowly with Load}
+The median latency rose from 3.2\,s at 1,000 \msgs{} to 4.1\,s at 5,000 and 4.9\,s at 10,000; p95 from
+5.5 to 7.2\,s. It consists of the wait for the next trigger (2.5\,s on average), the batch's own
+processing and the write to Elasticsearch. The Elasticsearch part grew from 0.7 to 2.2\,s, most of the
+increase. The step from 5,000 to 10,000 \msgs{} cost only 0.8\,s because S5 also had a second worker.
+Every scenario met the goal of results visible within seconds.
+
+\subsection{The Bottleneck: Worker CPU and the Rolling Anomaly Query}
+With one worker, CPU use at 5,000 \msgs{} was 213\,\% against two task slots: the worker was CPU-bound
+(the JVM uses more than its two task threads, for garbage collection, Kafka fetching and Python
+workers). At 10,000 \msgs{} the two workers used 458\,\% against four slots. Memory was never a limit:
+1.9--2.2\,GB per worker and 1.7--1.8\,GB for the driver, steady over each run. The driver used only
+52--69\,\% CPU, so scheduling seven queries every 5\,s was not the bottleneck either.
+
+The slowest query was always \topic{meter-anomaly-alerts} (\cref{tab:breakdown}). Its batch took
+3.5\,s of the 5\,s trigger at S2 and 4.6\,s, 91\,\%, at S5. The reason is the design of the rolling
+z-score (\cref{sec:analytics}): every batch is unioned with the last 30 readings of every meter (up to
+300,000 history rows at 10,000 meters), ranked with window functions and checkpointed twice. Its cost
+grows with the number of meters, not only with the batch size. It is the first query that will exceed
+the trigger interval as load grows. A linear extrapolation of its batch time puts that point at about
+11,000 \msgs{} with two workers (from S4 to S5) and about 8,000 \msgs{} with one worker (from S1 to
+S2). These are estimates, not measurements.
+
+\subsection{Effect of Partitions and Workers}
+\paragraph{More partitions alone did not help (S2 $\rightarrow$ S3).} Going from 3 to 6 partitions
+changed the median latency by $+2\,\%$ and the anomaly batch by $-5\,\%$, both within run-to-run noise.
+One worker with two cores runs at most two tasks at a time, and three partitions already fill those
+slots; more partitions only split the same work into more, smaller tasks. Partitions start to matter
+when the cluster has more cores than the topic has partitions.
+
+\paragraph{A second worker helps little at 5,000 \msgs{} but makes 10,000 possible
+(S3 $\rightarrow$ S4 $\rightarrow$ S5).} At 5,000 \msgs{} the second worker shortened the anomaly batch
+by 8\,\% and the latency by 3\,\%, while CPU use rose from 217\,\% to 333\,\% and memory doubled. Part of
+each batch does not spread over workers: the driver plans seven queries every 5\,s, and all bulk writes go
+to one Elasticsearch node. The second worker pays off at S5: double the load with only 0.8\,s more latency
+and the anomaly query still inside the trigger, while the extrapolation above says one worker would not
+keep up.
+
+\subsection{Limits of These Measurements}\label{sec:perf-limits}
+\begin{itemize}
+  \item The simulator, Kafka, Elasticsearch and Spark shared one laptop and competed for its CPUs. On
+        separate machines the results would be better, and Elasticsearch would take a smaller share of
+        the latency.
+  \item The maximum sustainable throughput was not reached. A scenario with 15,000 meters on two
+        workers, or 10,000 on one, would find it.
+  \item Latency is measured on the enriched readings. Window aggregates are by design final only after
+        the window and the watermark have passed, minutes rather than seconds.
+  \item One Kafka broker and one Elasticsearch node were used, so no replication cost is included.
+\end{itemize}

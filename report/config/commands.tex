@@ -1,0 +1,36 @@
+% =====================================================================
+%  CUSTOM COMMANDS
+% =====================================================================
+
+% ---- Owner TODO notes (hidden when \draftfalse) ----------------------
+\newcommand{\todoA}[1]{\todo[inline,color=ownerA]{\textbf{[A]} #1}}
+\newcommand{\todoB}[1]{\todo[inline,color=ownerB]{\textbf{[B]} #1}}
+\newcommand{\todoAll}[1]{\todo[inline,color=gray!20]{\textbf{[All]} #1}}
+
+% ---- To-be-done marker for table cells -------------------------------
+\newcommand{\tbd}{\ifdraft\textcolor{bdred}{\textit{TBD}}\else\textit{--}\fi}
+
+% ---- Evidence figure: shows a red placeholder box until the file exists
+% Usage: \evidencefig{figures/screenshots/kibana-live-load.png}{Caption}{fig:label}
+% Optional width: \evidencefig[0.6\linewidth]{...}{...}{...}
+\newcommand{\evidencefig}[4][0.95\linewidth]{%
+  \begin{figure}[htbp]\centering
+  \IfFileExists{#2}{\includegraphics[width=#1]{#2}}{%
+    \fcolorbox{bdred}{white}{\parbox[c][3.5cm][c]{0.85\linewidth}{\centering\small
+      \textcolor{bdred}{\textbf{Missing evidence}}\\[2pt]\texttt{\detokenize{#2}}}}}
+  \caption{#3}\label{#4}
+  \end{figure}}
+
+% ---- Terminal output from a file in listings/ ------------------------
+% Usage: \evidencelisting{listings/test-run.txt}{Caption}{lst:label}
+\newcommand{\evidencelisting}[3]{%
+  \IfFileExists{#1}{\lstinputlisting[caption={#2},label={#3}]{#1}}{%
+    \par\noindent\fcolorbox{bdred}{white}{\parbox{0.95\linewidth}{\small
+      \textcolor{bdred}{\textbf{Missing listing}}: \texttt{\detokenize{#1}}}}\par}}
+
+% ---- Inline helpers ---------------------------------------------------
+\newcommand{\topic}[1]{\texttt{#1}}        % Kafka topics, ES indices: \topic{meter-readings}
+\newcommand{\cmd}[1]{\texttt{#1}}          % commands: \cmd{docker compose up -d}
+\newcommand{\field}[1]{\textsf{#1}}        % record fields: \field{meter\_id}
+\newcommand{\file}[1]{\texttt{#1}}         % repository paths: \file{src/ingestion/simulator.py}
+\newcommand{\msgs}{msg/s}

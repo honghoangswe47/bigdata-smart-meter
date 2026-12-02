@@ -1,0 +1,62 @@
+% =====================================================================
+% 5. DATA GENERATION AND INGESTION                           ~1.5 pages
+% =====================================================================
+\section{Data Generation and Ingestion}\label{sec:ingestion}
+
+\subsection{Reference Dataset and Load Profiles}
+Real smart-meter streams from a utility are not available to us, so the stream is simulated. To keep
+it realistic, the consumption levels are calibrated on the UCI \emph{Individual Household Electric
+Power Consumption} dataset \parencite{hebrail2012uci}: 2,075,259 one-minute measurements of one
+household near Paris, December 2006 to November 2010. From it we derived a 24-hour profile: the mean
+and standard deviation of the energy used in each hour of the day. The residential mean ranges from
+0.44\,kWh in the early morning to 1.91\,kWh at the evening peak (daily average 1.09\,kWh per hour).
+The dataset has only one household, so commercial and industrial profiles were derived from the
+residential shape with fixed multipliers, giving averages of 5.4 and 25.5\,kWh per hour, with
+daytime-heavy shapes. Voltage follows the dataset's distribution, $\mathcal{N}(240.8, 3.2)$\,V. The
+profile builder (\file{src/profiles/derive\_profiles.py}) can recompute the residential profile from
+the raw UCI or the Kaggle \emph{Smart Meters in London} files.
+
+The static metadata file lists, for each meter, its district (D1--D6), customer type, contract
+capacity and tariff group. The 10,000-meter population is 74.7\,\% residential, 18.1\,\% commercial
+and 7.2\,\% industrial, spread unevenly over the six districts (1,348 to 2,046 meters each).
+
+\subsection{Meter Simulator}
+The simulator (\file{src/ingestion/simulator.py}) sends one reading per meter per reading
+interval: 10\,s for demonstrations and 1\,s for performance runs. For each
+reading it looks up the meter's customer type and the hour of the simulated clock, draws the energy
+from the hourly profile and scales it to the interval (contract C1). Normal readings below a standby
+floor of 10\,\% of the hourly mean are redrawn, so that only injected faults read zero. A simulated
+clock with a time-scale factor can run a whole day in 24 minutes for dashboard demonstrations. A
+token bucket paces the output to $N/\text{interval}$ messages per second; 10,000 meters at 1\,s need
+two processes, each sending a slice of the meters.
+
+The simulator injects faults and writes each one to a ground-truth file (meter, event time, kind), so
+the detector's precision and recall can be measured. \Cref{tab:faults} lists them.
+
+\begin{table}[htbp]\centering
+\caption{Faults injected by the simulator (default rates)}\label{tab:faults}
+\small
+\begin{tabularx}{\linewidth}{@{}lXl@{}}
+\toprule
+\textbf{Fault} & \textbf{What the simulator does} & \textbf{Default rate}\\
+\midrule
+Spike & Energy 5--7 standard deviations above the profile mean & \multirow{3}{*}{2\,\% of readings}\\
+Zero drop & Energy 0 while the meter is expected to consume & \\
+Voltage sag / swell & Voltage below 207\,V / above 253\,V & \\
+Missing reading & One reading is not sent & 0.5\,\% of readings\\
+Outage & The meter is silent for 60--240 simulated seconds & 0.2 per meter-hour\\
+Invalid & Malformed JSON, missing id, negative or impossible energy or voltage, bad timestamp & 1\,\% of readings\\
+Late & Reading keeps its true timestamp but is sent 5--10 minutes later & 1\,\% of readings\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Kafka Producer and Partitioning}
+The producer uses \cmd{confluent-kafka} with the meter id as the record key and the
+\texttt{murmur2\_random} partitioner, the same hash as Java clients, so every meter always maps to
+the same partition and its readings stay in order. It batches records for throughput
+(\texttt{linger.ms}=20, \texttt{batch.size}=128\,KiB, LZ4 compression) and waits for the leader only
+(\texttt{acks}=1). The record timestamp is left as the send time (contract C2). A check script
+confirmed that each of 1,000 meter ids appeared in exactly one of three partitions (49k, 53k and 49k
+messages). One process reached 994.7\,\msgs{} for 1,000 meters (target 1,000), and two processes about
+9,930\,\msgs{} for 10,000 meters.

@@ -1,0 +1,173 @@
+% =====================================================================
+% 10. RESULTS                                                ~4 pages
+% =====================================================================
+\section{Results}\label{sec:results}
+
+\subsection{Functional Tests}\label{sec:results-functional}
+The final run of the suite passed \textbf{53 tests with no failure} (23 pure-Python unit tests, 18
+simulator tests and 12 PySpark functional tests, plus 17 subtests). \Cref{tab:ft} maps them to the test
+plan.
+
+\begin{table}[htbp]\centering
+\caption{Functional test results by test-plan ID}\label{tab:ft}
+\small
+\begin{tabularx}{\linewidth}{@{}llXl@{}}
+\toprule
+\textbf{ID} & \textbf{Stage} & \textbf{What is checked} & \textbf{Result}\\
+\midrule
+FT-01 & Profiles & 24 finite hourly means and deviations per customer type; interval scaling & Pass\\
+FT-02 & Filter & Each of the invalid kinds lands in the invalid output with the exact reason; valid rows pass unchanged & Pass\\
+FT-03 & Sampling & Hash-by-meter is deterministic and keeps all readings of selected meters; reservoir returns $\min(k,N)$ rows & Pass\\
+FT-04 & Join & Matched rows inherit the metadata; unmatched rows are kept as \texttt{unknown} & Pass\\
+FT-05 & Windows & Window totals match manual sums; a reading behind the watermark is not added to a closed window & Pass\\
+FT-06 & Anomalies & Every injected anomaly gives the expected type and severity; $<1\,\%$ alerts and no missing-readings alert on 2,100 normal readings & Pass\\
+FT-07 & End to end & All outputs are written by the file-stream pipeline; \cmd{--outputs} writes only the selected ones & Pass\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Two of the tests were themselves wrong at first, and finding out why was instructive. Spark's file
+source orders new files by modification time in milliseconds; the test helper wrote all batch files in
+the same millisecond, so their order was random and a later batch could advance the watermark before an
+earlier one was read. The FT-05 late-event test also depended on a detail of Spark~3.4 and later: a
+stateful operator drops late rows using the \emph{previous} batch's watermark but closes windows with the
+current one. Both tests now control the batch order explicitly.
+
+\subsection{Anomaly Detection Accuracy}\label{sec:results-accuracy}
+\paragraph{Mock stream, before and after the interval fix.} The first measurement used a mock stream of
+200 meters with 60\,s readings for 12 minutes (3\,\% anomalies, 2\,\% invalid, late and missing
+readings). Before contract C1 the detector compared hourly baselines with per-minute energy, and almost
+every reading looked like a drop (\cref{tab:mock-accuracy}). Scaling the baselines to the interval
+raised precision from 19.3\,\% to 91.9\,\%.
+
+\begin{table}[htbp]\centering
+\caption{Detection accuracy on the mock stream, whole run (200 meters, 60\,s interval)}\label{tab:mock-accuracy}
+\small
+\begin{tabular}{@{}lrrrll@{}}
+\toprule
+\textbf{Version} & \textbf{Alerts} & \textbf{Precision} & \textbf{Recall} & \textbf{Spike P / R} & \textbf{Zero drop P / R}\\
+\midrule
+Before C1 & 342 & 19.3\,\% & 64.1\,\% & 26.5 / 69.2\,\% & 4.9 / 100\,\%\\
+After C1 & 111 & 91.9\,\% & 79.6\,\% & 86.7 / 100\,\% & 72.2 / 100\,\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Live simulator data.} The simulator's stream is noisier than the mock stream. The first live
+run (1,000 meters, 10\,s interval) raised 280 spike alerts for 109 injected spikes and 118 consumption
+drops for none. This led to the changes described in \cref{sec:analytics}: a longer history (30
+readings), a higher threshold ($z \geq 3.5$), a stronger deviation floor, clipped instead of excluded
+alerted readings, and no natural zero readings in the simulator. \Cref{tab:live-accuracy} shows the
+final live check: 1,000 meters, 10\,s interval, one outage per meter-hour to get enough outages, scored
+on a fully closed 5-minute window.
+
+\begin{table}[htbp]\centering
+\caption{Detection accuracy on live simulator data after all fixes (1,000 meters, one scored window)}\label{tab:live-accuracy}
+\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Kind} & \textbf{Injected} & \textbf{Found} & \textbf{Recall} & \textbf{Alerts} & \textbf{Precision}\\
+\midrule
+Outage (events) & 107 & 98 & 91.6\,\% & 96 & 100\,\%\\
+Spike & 152 & 152 & 100\,\% & 175 & 86.9\,\%\\
+Zero drop & 126 & 126 & 100\,\% & 132 & 95.5\,\%\\
+Voltage sag & 149 & 149 & 100\,\% & 149 & 100\,\%\\
+Voltage swell & 147 & 147 & 100\,\% & 148 & 99.3\,\%\\
+Single missing reading & 136 & 15 & 11.0\,\% & -- & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Every injected spike, zero drop and voltage fault was found. The remaining false spike alerts are
+ordinary noise just past the threshold: in an earlier live run with the same settings, the false
+spikes had $z$ between 3.5 and 5.1 and amounted to 0.085\,\% of readings. All 96
+missing-readings alerts were caused by real outages. Of the 33 outages that covered the first slot of
+the window, the first version of the detector would have skipped all; the final one found 30. The nine
+missed outages had only 1--3 silent readings inside the scored window, below the threshold of 4.
+Single dropped readings are deliberately not targeted: alerting on one missing reading out of 30 would
+flag about half of all meter windows, because invalid and very late readings also leave gaps.
+
+\subsection{Sampling Accuracy}\label{sec:results-sampling}
+\Cref{tab:sampling} compares totals estimated from the 10\,\% hash-by-meter sample with the true totals.
+
+\begin{table}[htbp]\centering
+\caption{Error of totals estimated from the 10\,\% sample}\label{tab:sampling}
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+& \textbf{Fleet-level} & \multicolumn{2}{c}{\textbf{Abs.\ error per window $\times$ district}}\\
+\cmidrule(lr){3-4}
+\textbf{Fleet} & \textbf{error} & \textbf{Median} & \textbf{Max}\\
+\midrule
+200 meters ($\approx$ 20 sampled) & $-56.1$\,\% & 75.6\,\% & 100\,\%\\
+1,000 meters ($\approx$ 100 sampled) & $+0.06$\,\% & 32.2\,\% & 468\,\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+With 1,000 meters the fleet total is estimated almost exactly, but per-district estimates are poor. The
+load is heavy-tailed: the 7\,\% industrial meters use most of the energy, so a district's error depends
+mostly on whether its sample happens to contain an industrial meter. Hash-by-meter sampling at 10\,\% is
+therefore reliable for fleet-level load but not for district-level load.
+
+\subsection{Performance}\label{sec:results-perf}
+All 15 runs of the campaign completed (1 December 2026, 08:00--09:46 UTC). \Cref{tab:perf} gives the
+median of the three repeats per scenario, and \cref{fig:throughput,fig:latency} plot them.
+
+\begin{table}[htbp]\centering
+\caption{Performance results, median of 3 repeats. CPU is summed over worker containers (100\,\% = one core).}\label{tab:perf}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+& \textbf{Offered} & \textbf{Processed} & & \multicolumn{2}{c}{\textbf{Latency (s)}} & \textbf{ES write} & \textbf{Lag} & \textbf{Worker} & \textbf{Worker}\\
+\cmidrule(lr){5-6}
+\textbf{Scen.} & \textbf{(\msgs)} & \textbf{(\msgs)} & \textbf{Keep-up} & \textbf{p50} & \textbf{p95} & \textbf{p50 (s)} & \textbf{(s of data)} & \textbf{CPU} & \textbf{mem (GB)}\\
+\midrule
+S1 & 983 & 983 & 1.00 & 3.24 & 5.49 & 0.74 & 4.3 & 76\,\% & 1.9\\
+S2 & 4,905 & 4,902 & 1.00 & 4.06 & 6.22 & 1.51 & 5.1 & 213\,\% & 2.2\\
+S3 & 4,905 & 4,902 & 1.00 & 4.15 & 6.39 & 1.52 & 4.5 & 217\,\% & 1.9\\
+S4 & 4,905 & 4,901 & 1.00 & 4.02 & 6.23 & 1.51 & 5.7 & 333\,\% & 4.2\\
+S5 & 9,805 & 9,799 & 1.00 & 4.86 & 7.16 & 2.22 & 5.0 & 458\,\% & 4.2\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=0.8\linewidth]{figures/charts/throughput_by_scenario.png}
+\caption{Offered and processed throughput per scenario (median of 3 repeats)}\label{fig:throughput}
+\end{figure}
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=\linewidth]{figures/charts/latency_and_lag.png}
+\caption{End-to-end latency (left) and consumer lag in seconds of data (right). The dotted line is the 5\,s trigger interval.}\label{fig:latency}
+\end{figure}
+
+Run-to-run spread was small: the median latency of each run stayed within $\pm7\,\%$ of its scenario's
+median, except for one run. In the second repeat of S2, batches took 12--20\,s instead of 2--4\,s for
+about 50 seconds, the lag peaked at 96,000 messages and the run's p95 latency was 15\,s (6.2\,s in the
+other two repeats). The pipeline recovered without intervention. We did not find the cause; garbage
+collection or state maintenance on the single, already busy worker are likely.
+
+\paragraph{Per-query breakdown.} \Cref{tab:breakdown} shows the median batch duration of each of the
+seven queries. Every query processed the full offered rate in every scenario (keep-up 1.00), and no
+query's backlog grew during the measured window (at most 22 messages per second, under 0.3\,\% of the
+load).
+
+\begin{table}[htbp]\centering
+\caption{Median micro-batch duration per query (ms), against the 5,000\,ms trigger}\label{tab:breakdown}
+\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Query} & \textbf{S1} & \textbf{S2} & \textbf{S3} & \textbf{S4} & \textbf{S5}\\
+\midrule
+\topic{meter-anomaly-alerts} (rolling z-score) & 1,732 & \textbf{3,502} & 3,344 & 3,085 & \textbf{4,571}\\
+\topic{district-window-aggregates} & 1,103 & 2,188 & 2,164 & 2,032 & 3,120\\
+\topic{meter-window-aggregates} & 1,126 & 2,192 & 2,202 & 2,142 & 3,102\\
+\topic{meter-anomaly-alerts-missing} & 1,124 & 2,272 & 2,142 & 2,036 & 3,057\\
+\topic{meter-readings-enriched} & 848 & 1,924 & 1,792 & 1,864 & 2,933\\
+\topic{meter-readings-sampled} & 872 & 1,816 & 1,869 & 1,596 & 2,133\\
+\topic{meter-readings-invalid} & 420 & 587 & 540 & 714 & 948\\
+\bottomrule
+\end{tabular}
+\end{table}

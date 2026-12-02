@@ -1,0 +1,44 @@
+% =====================================================================
+% 1. INTRODUCTION AND PROJECT OBJECTIVES                     ~1 page
+% =====================================================================
+\section{Introduction and Project Objectives}\label{sec:intro}
+
+\subsection{Background}
+Electricity distribution companies are replacing mechanical meters with smart meters that report
+consumption and voltage every few seconds to every few minutes. A city with one million meters that
+each report every 10 seconds produces 100,000 readings per second, around the clock. Much of the value
+of this data is lost if it is only processed in a nightly batch: a voltage sag, a meter that stops
+reporting or a district that is approaching its peak load needs attention within seconds or minutes.
+This is a typical \emph{big data stream} problem: the data is unbounded, arrives continuously and
+partly out of order, and must be filtered, summarised and checked for anomalies while it flows
+\parencite{leskovec2020mmds}.
+
+\subsection{Central Question}
+This project addresses the question: \emph{Can an open-source streaming stack, running on commodity
+hardware, turn a high-rate stream of smart-meter readings into reliable, near-real-time operational
+insight, and what limits its scale?}
+
+\subsection{Objectives}
+\begin{enumerate}
+  \item Generate a realistic stream of readings from 1,000 to 10,000 virtual meters, with daily load
+        profiles calibrated on a public dataset and injected faults with known ground truth.
+  \item Collect the stream in Apache Kafka, partitioned by meter, so that per-meter order is kept.
+  \item Analyse the stream with Spark Structured Streaming: filter invalid readings, sample, integrate
+        static meter metadata, aggregate over event-time windows and detect anomalies.
+  \item Store the results so that they can be queried live (Elasticsearch) and in batch (Parquet), and
+        show them on Kibana dashboards.
+  \item Evaluate the system functionally (correctness and detection accuracy against ground truth) and
+        in performance (throughput, end-to-end latency, consumer lag and resource use under different
+        loads, partition counts and numbers of workers), and identify the bottleneck.
+\end{enumerate}
+
+\subsection{Scope and Report Structure}
+The system runs as one Docker Compose stack on a laptop. Real meters, cloud deployment and machine
+learning model training are out of scope; the meters are simulated, so that every injected fault has a
+known ground truth. \Cref{sec:background} introduces the stream-processing concepts the design relies
+on. \Cref{sec:requirements} states the analytics questions, and
+\cref{sec:architecture,sec:ingestion,sec:analytics,sec:storage} describe the architecture, the data
+generation and ingestion, the stream analytics and the storage and visualisation layers.
+\Cref{sec:environment,sec:method} give the test environment and the evaluation method,
+\cref{sec:results} the results and \cref{sec:perf-analysis} the performance and bottleneck analysis.
+\Cref{sec:limitations} discusses limitations and future work, and \cref{sec:conclusion} concludes.

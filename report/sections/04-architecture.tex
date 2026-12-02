@@ -1,0 +1,90 @@
+% =====================================================================
+% 4. SYSTEM ARCHITECTURE                                     ~2 pages
+% =====================================================================
+\section{System Architecture}\label{sec:architecture}
+
+\subsection{Overview}
+\Cref{fig:architecture} shows the pipeline. A simulator produces meter readings and sends them to the
+Kafka topic \topic{meter-readings}, keyed by meter id. One Spark application runs seven streaming
+queries over that topic, each producing one output. Every output is written to Elasticsearch, which
+serves the Kibana dashboards, and optionally to Parquet files for batch analysis. Static meter
+metadata and the hourly load profiles are shared by the simulator and the Spark job. The design
+follows a \emph{Kappa}-style architecture: there is a single streaming path, and the Kafka log can be
+replayed to recompute results.
+
+\begin{figure}[htbp]\centering
+\resizebox{\linewidth}{!}{\input{figures/diagrams/architecture}}
+\caption{Pipeline architecture. Solid arrows are the data stream, dashed arrows static inputs.}
+\label{fig:architecture}
+\end{figure}
+
+\begin{table}[htbp]\centering
+\caption{Components and the technology chosen for each}\label{tab:components}
+\small
+\begin{tabularx}{\linewidth}{@{}llX@{}}
+\toprule
+\textbf{Layer} & \textbf{Technology} & \textbf{Why}\\
+\midrule
+Generation & Python simulator, \cmd{confluent-kafka} & Realistic load with known ground truth; murmur2 partitioner, same as Java clients\\
+Messaging & Apache Kafka 4.3 (KRaft, no ZooKeeper) & Durable, replayable, partitioned log; one container\\
+Processing & Spark 3.5 Structured Streaming (PySpark) & Event-time windows, watermarks, stream-static joins, checkpoints; scales by adding workers\\
+Live store & Elasticsearch 9.5 & Near-real-time search and aggregations for dashboards; idempotent writes by \field{\_id}\\
+History & Parquet & Columnar files for batch queries and accuracy analysis\\
+Visualisation & Kibana 9.5 & Native front end of Elasticsearch, dashboards stored as code\\
+Deployment & Docker Compose & One-command start on macOS (Apple Silicon) and Windows (WSL 2)\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Interfaces and Message Schema}
+The work was split between two members along two fixed interfaces: the input topic and the output
+indices. Each reading is a UTF-8 JSON object, keyed by \field{meter\_id}:
+
+\begin{lstlisting}[style=terminal]
+{"meter_id": "MTR-00042", "timestamp": "2026-11-20T19:05:00Z",
+ "kWh": 0.0051, "voltage": 239.4, "district": "D2"}
+\end{lstlisting}
+
+Six contract decisions (C1--C6) fixed the details both sides depend on:
+\begin{description}[style=nextline,leftmargin=1.2em,font=\normalfont\bfseries]
+  \item[C1 -- Meaning of \field{kWh}] Energy consumed \emph{in the reading interval}, not an hourly
+        rate. The simulator sends $\text{kWh} = \text{hourly profile} \times \text{interval}/3600
+        \times \text{noise}$; the pipeline scales its baselines and thresholds by the same factor. A
+        shared setting, \cmd{READING\_INTERVAL\_SECONDS}, keeps both sides in step. In the first
+        version the two sides disagreed: hourly baselines were compared with per-minute energy, and
+        over 80\,\% of the alerts were false (\cref{sec:results-accuracy}).
+  \item[C2 -- Latency timestamp] The Kafka record timestamp (producer send time) is kept as
+        \field{kafka\_timestamp}; an Elasticsearch ingest pipeline adds \field{indexed\_at}.
+        End-to-end latency is $\field{indexed\_at} - \field{kafka\_timestamp}$.
+  \item[C3 -- Document ids] Deterministic ids: readings \field{meter\_id:event\_time}, windows
+        \field{meter\_id:window\_start} or \field{district:window\_start}, alerts
+        \field{meter\_id:event\_time:anomaly\_type}. A re-emitted window overwrites the old document.
+  \item[C4 -- Field types] Index templates map ids and categories as \texttt{keyword} and times as
+        \texttt{date}.
+  \item[C5 -- Benchmark format] A fixed CSV column order between the performance harness and the
+        analysis script.
+  \item[C6 -- Meter population] One metadata file is used by both the simulator and the join.
+\end{description}
+
+\subsection{Deployment}
+All services run in one Docker Compose project (\cref{tab:services}). Ports are bound to
+\texttt{127.0.0.1} only and Elasticsearch security is disabled, which is acceptable for a local
+experiment but not for production. The repository is mounted into the Spark containers, so the driver
+and executors import the same code.
+
+\begin{table}[htbp]\centering
+\caption{Services of the Compose stack}\label{tab:services}
+\small
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+\textbf{Service} & \textbf{Role}\\
+\midrule
+\texttt{kafka}, \texttt{kafka-init} & Broker in KRaft mode; one-shot job that creates the topic with 3 or 6 partitions\\
+\texttt{spark-master} & Spark standalone master; the streaming driver also runs here\\
+\texttt{spark-worker} (×1 or ×2) & Executor with 2 cores and 2\,GB; scaled with \cmd{--scale spark-worker=2}\\
+\texttt{es01} (+\texttt{es02}, \texttt{es03}) & Elasticsearch, single node by default, optional 3-node cluster\\
+\texttt{kibana} & Dashboards\\
+\texttt{tools}, \texttt{spark-test} & On-demand containers for the simulator and scripts, and for the test suite\\
+\bottomrule
+\end{tabularx}
+\end{table}

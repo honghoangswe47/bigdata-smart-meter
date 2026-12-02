@@ -1,0 +1,21 @@
+% =====================================================================
+% 13. CONCLUSION                                             ~0.5 page
+% =====================================================================
+\section{Conclusion}\label{sec:conclusion}
+
+We built a complete real-time analytics pipeline for smart-meter readings from open-source
+components: a calibrated simulator with ground truth, Kafka, Spark Structured Streaming,
+Elasticsearch, Parquet and Kibana, deployed with one command on a laptop. It answers the four
+analytics questions live: load per district, top consumers, anomalies and the daily profile.
+
+The answer to the central question is yes, within limits we could measure. On one laptop the pipeline
+processed up to 9,800 readings per second with a median latency of 3.2--4.9 seconds and no growing
+backlog. The detector found every injected spike, zero drop and voltage fault and 92\,\% of outages, with
+precision between 87 and 100\,\%. The scaling limit is CPU, and the stateful rolling anomaly query, whose
+cost grows with the number of meters, is the first component that will run out of headroom; more workers
+help, more partitions alone do not.
+
+The most important lessons were not about throughput. Most of the defects we found were semantic: what
+a \field{kWh} value means, which readings may update a baseline, how a window that starts in a gap should be
+judged, and in which order a stream engine applies a watermark. A pipeline can be fast and still wrong;
+only measuring it against ground truth showed the difference.

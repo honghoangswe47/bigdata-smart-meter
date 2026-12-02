@@ -1,0 +1,54 @@
+% =====================================================================
+% 3. REQUIREMENTS AND ANALYTICS QUESTIONS                    ~1 page
+% =====================================================================
+\section{Requirements and Analytics Questions}\label{sec:requirements}
+
+\subsection{Analytics Questions}
+The pipeline answers four operational questions of a distribution operator.
+\Cref{tab:questions} lists them with the output that answers each one.
+
+\begin{table}[htbp]\centering
+\caption{Analytics questions and the pipeline outputs that answer them}\label{tab:questions}
+\small
+\begin{tabularx}{\linewidth}{@{}lXX@{}}
+\toprule
+\textbf{ID} & \textbf{Question} & \textbf{Output (Elasticsearch index)}\\
+\midrule
+Q1 & \emph{Peak load by district:} which districts (D1--D6) have the highest total and average
+consumption in each 5-minute window, and how many meters are active? &
+\topic{district-window-aggregates}\\
+Q2 & \emph{Top consumers:} which meters consume the most per window, by district and customer type
+(residential, commercial, industrial)? & \topic{meter-window-aggregates}\\
+Q3 & \emph{Anomalies:} which meters show consumption spikes, sudden drops to zero, voltage outside
+207--253\,V, contract capacity breaches or missing readings? & \topic{meter-anomaly-alerts},
+\topic{meter-anomaly-alerts-missing}\\
+Q4 & \emph{Daily profile and sampling:} how does consumption vary over the day per customer type, and
+how well does a 10\,\% sample represent the whole fleet? & \topic{meter-readings-enriched},
+\topic{meter-readings-sampled}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Data Quality Requirements}
+\begin{itemize}
+  \item \textbf{Filtering.} Malformed JSON, missing meter ids or districts, unparseable or implausible
+        timestamps (before 2020, or more than 5 minutes in the future), negative or impossible energy
+        ($<0$ or $>500$\,kWh) and physically impossible voltages ($<100$ or $>300$\,V) are rejected.
+        Rejected readings are kept in \topic{meter-readings-invalid} with the reason, not silently
+        dropped, so data-quality problems remain visible.
+  \item \textbf{Late data.} Readings may arrive late. Window results must use event time, accept
+        readings up to 2 minutes late and drop later ones.
+  \item \textbf{Integration.} Readings from meters missing in the metadata are kept, marked as
+        unmatched, rather than lost in an inner join.
+\end{itemize}
+
+\subsection{Non-Functional Requirements}
+\begin{itemize}
+  \item \textbf{Scale.} Sustain 1,000 to 10,000 meters reporting every second (1,000 to 10,000
+        \msgs) on one laptop.
+  \item \textbf{Latency.} New readings should be visible in Elasticsearch within seconds.
+  \item \textbf{Idempotency.} A restarted query or a re-emitted window must not create duplicate
+        documents.
+  \item \textbf{Reproducibility.} The whole stack starts with one command on macOS and Windows, and
+        every experiment can be re-run from a script.
+\end{itemize}

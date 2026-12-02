@@ -1,0 +1,49 @@
+% =====================================================================
+%  STYLES - colours, headers, spacing, listings
+% =====================================================================
+\definecolor{bdnavy}{HTML}{1F3864}
+\definecolor{bdteal}{HTML}{0F766E}
+\definecolor{bdgray}{HTML}{F3F4F6}
+\definecolor{bdred}{HTML}{B91C1C}
+\definecolor{bdamber}{HTML}{B45309}
+\definecolor{ownerA}{HTML}{DBEAFE}  % Member A notes (blue)
+\definecolor{ownerB}{HTML}{DCFCE7}  % Member B notes (green)
+
+\setstretch{1.15}
+\setlength{\parskip}{4pt}
+\setlist{itemsep=2pt,topsep=4pt}
+
+\titleformat{\section}{\Large\bfseries\color{bdnavy}}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\large\bfseries\color{bdnavy}}{\thesubsection}{0.8em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries}{\thesubsubsection}{0.8em}{}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\course{} -- \shorttitle}
+\fancyhead[R]{\small\groupname}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\captionsetup{font=small,labelfont={bf,color=bdnavy}}
+\renewcommand{\arraystretch}{1.25}
+
+% Shell commands and terminal output
+\lstdefinestyle{terminal}{
+  basicstyle=\ttfamily\footnotesize,
+  backgroundcolor=\color{bdgray},
+  frame=single, rulecolor=\color{gray!40},
+  breaklines=true, breakatwhitespace=false,
+  columns=fullflexible, keepspaces=true,
+  showstringspaces=false,
+  xleftmargin=4pt, xrightmargin=4pt,
+  literate={~}{{\textasciitilde}}1
+}
+% Python / configuration snippets
+\lstdefinestyle{code}{
+  style=terminal,
+  language=Python,
+  commentstyle=\color{bdteal}\itshape,
+  keywordstyle=\color{bdnavy}\bfseries,
+  morecomment=[l]{\#}
+}
+\lstset{style=terminal}

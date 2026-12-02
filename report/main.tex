@@ -1,0 +1,50 @@
+% =====================================================================
+%  Big Data - Mini-project (Topic 6)
+%  Real-Time Big Data Analytics for IoT Smart Electricity Meters
+%  Main file. Edit settings in config/settings.tex, not here.
+%  Compiler (Overleaf: Menu > Settings): pdfLaTeX   |   Bibliography: Biber
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+
+\input{config/settings}   % names, course info, citation style, draft mode
+\input{config/packages}   % all \usepackage lines
+\input{config/styles}     % colors, headers, listings, captions
+\input{config/commands}   % custom macros (todo notes, placeholders, TBD)
+
+\addbibresource{references.bib}
+
+\begin{document}
+
+% ---------------- Front matter ----------------------------------------
+\input{frontmatter/titlepage}
+\input{frontmatter/abstract}
+\tableofcontents
+\clearpage
+\pagenumbering{arabic}
+
+% ---------------- Main body -------------------------------------------
+\input{sections/01-introduction}
+\input{sections/02-background}
+\input{sections/03-requirements}
+\input{sections/04-architecture}
+\input{sections/05-data-ingestion}
+\input{sections/06-stream-analytics}
+\input{sections/07-storage-visualization}
+\input{sections/08-environment}
+\input{sections/09-methodology}
+\input{sections/10-results}
+\input{sections/11-performance-analysis}
+\input{sections/12-limitations}
+\input{sections/13-conclusion}
+
+% ---------------- References and appendices ---------------------------
+\clearpage
+\printbibliography[heading=bibintoc,title={References}]
+
+\clearpage
+\appendix
+\input{appendices/A-commands}
+\input{appendices/B-materials}
+\input{appendices/C-contributions}
+
+\end{document}
