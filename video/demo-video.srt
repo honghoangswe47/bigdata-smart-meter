@@ -1,0 +1,192 @@
+1
+00:00:00,400 --> 00:00:05,810
+Hello, we are Group 05. This is the live demo of our Big Data mini-project:
+
+2
+00:00:05,930 --> 00:00:10,760
+real-time analytics for smart electricity meters, built with Kafka,
+
+3
+00:00:10,880 --> 00:00:14,700
+Spark Structured Streaming, Elasticsearch and Kibana.
+
+4
+00:00:15,400 --> 00:00:21,380
+Everything runs in one Docker Compose stack on a single laptop: a Kafka broker,
+
+5
+00:00:21,500 --> 00:00:25,440
+a Spark master and worker, Elasticsearch and Kibana.
+
+6
+00:00:25,560 --> 00:00:31,700
+Our check script confirms that every service and the meter-readings topic are up.
+
+7
+00:00:32,400 --> 00:00:34,870
+Now we start the Spark pipeline.
+
+8
+00:00:34,990 --> 00:00:39,460
+It first creates the Elasticsearch index templates and the
+
+9
+00:00:39,580 --> 00:00:43,900
+ingest pipeline that records when each document arrives,
+
+10
+00:00:44,020 --> 00:00:47,720
+then it connects to the Spark cluster and starts
+
+11
+00:00:47,840 --> 00:00:51,700
+seven streaming queries that read the Kafka topic.
+
+12
+00:00:52,400 --> 00:00:57,530
+The Spark master shows our worker and the running application.
+
+13
+00:00:57,650 --> 00:01:04,690
+In the driver UI we see the seven queries: enriched readings, the ten percent sample,
+
+14
+00:01:04,810 --> 00:01:11,110
+invalid readings, meter and district windows, and the two anomaly detectors.
+
+15
+00:01:11,230 --> 00:01:15,700
+Each has its own checkpoint and a five-second trigger.
+
+16
+00:01:16,400 --> 00:01:20,920
+Next we start the meter simulator: one thousand meters,
+
+17
+00:01:21,040 --> 00:01:25,970
+each sending a reading every ten seconds, keyed by meter id.
+
+18
+00:01:26,090 --> 00:01:33,570
+It injects spikes, zero drops, voltage faults, invalid messages, late readings and outages,
+
+19
+00:01:33,690 --> 00:01:38,700
+and logs each one as ground truth so we can measure accuracy.
+
+20
+00:01:39,400 --> 00:01:49,680
+This is the live load dashboard, as a time-lapse of the ten-minute run.
+
+21
+00:01:49,800 --> 00:01:58,050
+Readings appear within seconds of the simulator starting,
+
+22
+00:01:58,170 --> 00:02:04,250
+and all one thousand meters become active.
+
+23
+00:02:04,370 --> 00:02:13,770
+The bars show the energy per district in each five-minute window;
+
+24
+00:02:13,890 --> 00:02:20,990
+the current window keeps growing until it closes.
+
+25
+00:02:21,110 --> 00:02:33,700
+On the right, invalid readings are counted by reason instead of being dropped silently.
+
+26
+00:02:34,400 --> 00:02:45,890
+The top-consumers dashboard ranks the meters with the highest energy
+
+27
+00:02:46,010 --> 00:02:54,120
+per window and splits the load by customer type.
+
+28
+00:02:54,240 --> 00:03:03,700
+Industrial meters are few, but they use the most energy.
+
+29
+00:03:04,400 --> 00:03:12,060
+The anomaly dashboard shows alerts by type and severity, and per district.
+
+30
+00:03:12,180 --> 00:03:18,290
+Voltage sags and swells and zero drops are threshold rules.
+
+31
+00:03:18,410 --> 00:03:27,110
+Spikes and drops come from a rolling z-score over each meter's last thirty readings.
+
+32
+00:03:27,230 --> 00:03:33,130
+The table lists the latest alerts with a readable reason.
+
+33
+00:03:33,250 --> 00:03:39,360
+Missing-reading alerts need a closed five-minute window and
+
+34
+00:03:39,480 --> 00:03:43,620
+are judged from a meter's second window,
+
+35
+00:03:43,740 --> 00:03:47,160
+so this short run shows none yet;
+
+36
+00:03:47,280 --> 00:03:53,700
+in our longer live check the detector found 98 of 107 outages.
+
+37
+00:03:54,400 --> 00:03:58,060
+For the daily profile we show an earlier run in
+
+38
+00:03:58,180 --> 00:04:02,940
+which the simulated clock ran one day in twenty-four minutes.
+
+39
+00:04:03,060 --> 00:04:08,120
+You can see the daytime peak of industrial and commercial meters,
+
+40
+00:04:08,240 --> 00:04:13,700
+the total energy per district, and the ten percent sample by district.
+
+41
+00:04:14,400 --> 00:04:17,470
+Finally, our automated tests: unit tests,
+
+42
+00:04:17,590 --> 00:04:23,490
+simulator tests and PySpark functional tests for filtering, sampling, the join,
+
+43
+00:04:23,610 --> 00:04:28,700
+windows with watermarks and anomaly detection. All fifty-three pass.
+
+44
+00:04:29,400 --> 00:04:35,690
+In our performance campaign of five scenarios with three repeats each,
+
+45
+00:04:35,810 --> 00:04:43,000
+the pipeline kept up at every load up to about ten thousand messages per second,
+
+46
+00:04:43,120 --> 00:04:47,340
+with a median latency of three to five seconds.
+
+47
+00:04:47,460 --> 00:04:54,920
+The limit is worker CPU, especially the rolling anomaly query, and a second worker,
+
+48
+00:04:55,040 --> 00:05:00,700
+not more partitions, is what scaled it. Thank you for watching.
+
