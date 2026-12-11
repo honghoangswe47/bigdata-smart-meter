@@ -1,9 +1,9 @@
-"""Interim producer: replay Member B's mock readings into the Kafka topic `meter-readings`.
+"""Interim producer: replay the mock readings into the Kafka topic `meter-readings`.
 
-Bridges the gap until the real meter simulator (WBS 2.3.1/2.3.2, src/ingestion/) lands:
+Used before the real meter simulator (src/ingestion/) existed:
 it reuses src/harness/mock_stream_generator.py, so the messages already follow the
-interface contract (meter_id, timestamp, kWh, voltage, district) and include invalid
-records, anomalies and late events. Keyed by meter_id, like the real producer will be.
+Kafka message schema (meter_id, timestamp, kWh, voltage, district) and include invalid
+records, anomalies and late events. Keyed by meter_id, like the real producer.
 
 Run:  docker compose run --rm tools python scripts/replay_mock_to_kafka.py --num-meters 200 --num-batches 10
 """

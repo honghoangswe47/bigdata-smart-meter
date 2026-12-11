@@ -1,9 +1,9 @@
-"""Create the Kibana data views and the 4 project dashboards (WBS 2.5.1), as code.
+"""Create the Kibana data views and the 4 project dashboards, as code.
 
 The objects are generated here, created in Kibana, and exported (with Kibana's migration versions)
 to kibana/saved_objects.ndjson, which is committed and re-importable, so dashboards survive `down -v`.
 
-Dashboards (docs/requirements.md):
+Dashboards:
   1. Live load                       district load over time, readings/s, active meters, invalid readings
   2. Top consumers                   top meters by kWh, kWh by customer type, top-20 table
   3. Anomalies                       alerts over time by type, by severity, by district, latest alerts
@@ -159,7 +159,7 @@ def build_objects() -> list[dict]:
             metric("count", None, "Readings"), terms("district", "District", 10, "y"), "line")
     l7 = xy("viz-live-invalid-reasons", "Invalid readings by reason", I, terms("invalid_reason", "Reason", 10, "y"),
             metric("count", None, "Readings"), series="bar_horizontal")
-    d1 = dashboard("dash-live-load", "1. Live load", "Near-real-time load per district (WBS 2.5.1, Q1).",
+    d1 = dashboard("dash-live-load", "1. Live load", "Near-real-time load per district (Q1).",
                    [(l1, 0, 0, 12, 7), (l2, 12, 0, 12, 7), (l3, 24, 0, 12, 7), (l4, 36, 0, 12, 7),
                     (l5, 0, 7, 32, 15), (l7, 32, 7, 16, 15), (l6, 0, 22, 48, 13)], "now-15m")
 

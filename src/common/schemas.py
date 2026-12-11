@@ -8,11 +8,11 @@ from __future__ import annotations
 
 from typing import Any
 
-# Interface 1: Kafka topic owned by Member A, consumed by Member B
+# Kafka topic: written by the meter simulator, read by the Spark pipeline
 KAFKA_TOPIC: str = "meter-readings"
 KAFKA_INPUT_FIELDS: tuple[str, ...] = ("meter_id", "timestamp", "kWh", "voltage", "district")
 
-# Static meter metadata table joined in WBS 2.4.4
+# Static meter metadata table joined to the readings
 METADATA_FIELDS: tuple[str, ...] = (
     "meter_id",
     "district",
@@ -21,7 +21,7 @@ METADATA_FIELDS: tuple[str, ...] = (
     "tariff_group",
 )
 
-# Interface 2: Canonical Elasticsearch index / Parquet dataset names
+# Canonical Elasticsearch index / Parquet dataset names
 INDEX_ENRICHED_READINGS: str = "meter-readings-enriched"
 INDEX_SAMPLED_READINGS: str = "meter-readings-sampled"
 INDEX_METER_WINDOWS: str = "meter-window-aggregates"
@@ -31,7 +31,7 @@ INDEX_INVALID_READINGS: str = "meter-readings-invalid"
 # Missing-readings alerts share the alert schema; the name matches the `meter-anomaly-alerts*` pattern.
 INDEX_MISSING_ALERTS: str = "meter-anomaly-alerts-missing"
 
-# `--outputs` names -> datasets they start (contract: docs/interface_contract.md)
+# `--outputs` names -> datasets they start
 OUTPUT_DATASETS: dict[str, tuple[str, ...]] = {
     "enriched": (INDEX_ENRICHED_READINGS,),
     "sampled": (INDEX_SAMPLED_READINGS,),
@@ -63,7 +63,7 @@ def build_profile_baseline_rows(
     """Flatten load_profiles.json into hourly rows for Spark broadcast joins.
 
     Profiles are kWh per hour; mean and std are scaled by interval_seconds / 3600 so
-    they compare directly with a reading's per-interval energy (contract C1).
+    they compare directly with a reading's per-interval energy.
     """
     if interval_seconds is None or float(interval_seconds) <= 0:
         raise ValueError(f"interval_seconds must be positive, got {interval_seconds}")
@@ -94,7 +94,7 @@ def build_profile_baseline_rows(
 
 
 def get_raw_reading_schema():
-    """PySpark schema matching the Kafka JSON payload (WBS 2.1.2)."""
+    """PySpark schema matching the Kafka JSON payload."""
     from pyspark.sql.types import DoubleType, StringType, StructField, StructType
 
     return StructType(
@@ -109,7 +109,7 @@ def get_raw_reading_schema():
 
 
 def get_metadata_schema():
-    """PySpark schema for static meter metadata CSV/Parquet (WBS 2.4.4)."""
+    """PySpark schema for static meter metadata CSV/Parquet."""
     from pyspark.sql.types import DoubleType, StringType, StructField, StructType
 
     return StructType(
@@ -124,7 +124,7 @@ def get_metadata_schema():
 
 
 def get_profile_baseline_schema():
-    """PySpark schema for hourly load-profile baselines (WBS 2.1.3 -> 2.4.5)."""
+    """PySpark schema for hourly load-profile baselines."""
     from pyspark.sql.types import DoubleType, IntegerType, StringType, StructField, StructType
 
     return StructType(

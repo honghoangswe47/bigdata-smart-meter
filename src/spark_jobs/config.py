@@ -1,4 +1,4 @@
-"""Configuration and SparkSession factory for Member B stream analytics."""
+"""Configuration and SparkSession factory for the stream analytics."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ class PipelineConfig:
     master: str = os.getenv("SPARK_MASTER", "local[2]")
     shuffle_partitions: int = int(os.getenv("SPARK_SHUFFLE_PARTITIONS", "4"))
 
-    # Source: "file" (Member B offline harness) or "kafka" (Member A stack)
+    # Source: "file" (offline harness) or "kafka" (Docker stack)
     source_mode: str = os.getenv("SOURCE_MODE", "file")
     input_dir: str = os.getenv("INPUT_DIR", "data/sample")
     max_files_per_trigger: int = int(os.getenv("MAX_FILES_PER_TRIGGER", "1"))
@@ -47,11 +47,11 @@ class PipelineConfig:
     kafka_topic: str = os.getenv("KAFKA_TOPIC", KAFKA_TOPIC)
     kafka_starting_offsets: str = os.getenv("KAFKA_STARTING_OFFSETS", "latest")
 
-    # Static assets (WBS 2.1.3 & 2.4.4)
+    # Static assets
     metadata_path: str = os.getenv("METADATA_PATH", "data/metadata/meters_metadata.csv")
     profiles_path: str = os.getenv("PROFILES_PATH", "data/profiles/load_profiles.json")
 
-    # Analytics parameters (WBS 2.4.1 - 2.4.5)
+    # Analytics parameters
     enforce_future_check: bool = os.getenv("ENFORCE_FUTURE_CHECK", "false").lower() == "true"
     sample_method: str = os.getenv("SAMPLE_METHOD", "hash")  # "hash" or "reservoir"
     sample_rate: float = float(os.getenv("SAMPLE_RATE", str(DEFAULT_SAMPLE_RATE)))
@@ -63,7 +63,7 @@ class PipelineConfig:
     zscore_threshold: float = float(os.getenv("ZSCORE_THRESHOLD", str(DEFAULT_ZSCORE_THRESHOLD)))
     rolling_lookback: int = int(os.getenv("ROLLING_LOOKBACK", str(DEFAULT_ROLLING_LOOKBACK)))
     min_rolling_samples: int = int(os.getenv("MIN_ROLLING_SAMPLES", str(DEFAULT_MIN_ROLLING_SAMPLES)))
-    # Contract C1: seconds between readings of one meter; `kWh` = energy in that interval.
+    # Seconds between readings of one meter; `kWh` = energy in that interval.
     interval_seconds: float = field(default_factory=lambda: default_interval_seconds())
 
     # Sink & checkpointing
@@ -82,7 +82,7 @@ class PipelineConfig:
 
 
 def create_spark_session(config: PipelineConfig):
-    """Build a laptop-tuned SparkSession (WBS 2.2.2 low-memory friendly)."""
+    """Build a laptop-tuned SparkSession (low-memory friendly)."""
     from pyspark.sql import SparkSession
 
     builder = (

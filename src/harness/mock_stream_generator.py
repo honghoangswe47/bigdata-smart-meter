@@ -1,7 +1,7 @@
-"""Local mock stream generator so Member B can test Spark Structured Streaming
-offline using Spark's file source without waiting for Member A's Kafka stack.
+"""Local mock stream generator to test Spark Structured Streaming offline
+using Spark's file source, without the Kafka stack.
 
-Emits JSON lines conforming strictly to the WBS 2.1.2 Kafka message schema:
+Emits JSON lines conforming strictly to the Kafka message schema:
   {"meter_id", "timestamp", "kWh", "voltage", "district"}
 along with controlled bad records, anomalies, and late events for testing.
 """
@@ -60,7 +60,7 @@ def generate_batch_lines(
 ) -> tuple[list[str], dict[str, int]]:
     """Generate one micro-batch of raw JSON strings plus ground-truth counters.
 
-    `kWh` is the energy consumed in the reading interval (contract C1):
+    `kWh` is the energy consumed in the reading interval:
     hourly profile value x interval_seconds / 3600. The default interval of 3600 s
     keeps the old "hourly value" behaviour.
 

@@ -1,4 +1,4 @@
-"""WBS 2.1.3: Reference dataset load-profile derivation & static meter metadata builder.
+"""Reference dataset load-profile derivation & static meter metadata builder.
 
 Supports three modes:
 1. --uci-file <path>: Derive exact 24-hour residential kWh and voltage parameters
@@ -8,11 +8,11 @@ Supports three modes:
    Kaggle Smart Meters in London half-hourly CSV (`LCLid,tstp,energy(kWh/hh)`).
 3. --generate-default: Emit calibrated profile parameters grounded in published
    UCI Household Electric Power Consumption characteristics (2,075,259 1-min
-   measurements) so Member A & Member B can run immediately before downloading
+   measurements) so the pipeline can run immediately before downloading
    raw archives.
 
 Also generates static meter metadata (`data/metadata/meters_metadata.csv`) for
-WBS 2.4.4 stream-static joins.
+the stream-static join.
 """
 
 from __future__ import annotations
@@ -284,7 +284,7 @@ def generate_meter_metadata(
     num_meters: int = 1000,
     seed: int = 42,
 ) -> int:
-    """Generate deterministic static meter metadata CSV for WBS 2.4.4 join."""
+    """Generate deterministic static meter metadata CSV for the stream-static join."""
     rng = random.Random(seed)
     customer_types = ["residential", "commercial", "industrial"]
     customer_weights = [0.75, 0.18, 0.07]
@@ -329,7 +329,7 @@ def generate_meter_metadata(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="WBS 2.1.3: Derive smart-meter load profiles.")
+    parser = argparse.ArgumentParser(description="Derive smart-meter load profiles.")
     src_group = parser.add_mutually_exclusive_group()
     src_group.add_argument("--uci-file", type=Path, help="Path to UCI household_power_consumption.txt")
     src_group.add_argument("--london-file", type=Path, help="Path to Kaggle Smart Meters in London CSV")

@@ -1,4 +1,4 @@
-"""Create Elasticsearch index templates and the `indexed_at` ingest pipeline (WBS 2.4.6 / 2.5.1).
+"""Create Elasticsearch index templates and the `indexed_at` ingest pipeline.
 
 Decision C4: ids and categories are `keyword`, times are `date`. Every template sets
 `index.default_pipeline` to `meter-indexed-at`, which stamps `indexed_at` with the time

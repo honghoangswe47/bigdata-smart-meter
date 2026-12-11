@@ -1,4 +1,4 @@
-"""Unit tests for the meter simulator (WBS 2.3.1/2.3.2). Pure Python, no Kafka needed."""
+"""Unit tests for the meter simulator. Pure Python, no Kafka needed."""
 
 from __future__ import annotations
 
@@ -43,8 +43,8 @@ class FakeProducer:
         return 0
 
 
-class TestPayloadContract(unittest.TestCase):
-    def test_payload_matches_interface_contract(self) -> None:
+class TestPayloadSchema(unittest.TestCase):
+    def test_payload_matches_message_schema(self) -> None:
         gen = ReadingGenerator(PROFILES, interval_s=10, rates=NO_FAULTS, seed=1)
         messages, truth = gen.tick(METERS, T0)
         self.assertEqual(len(messages), len(METERS))

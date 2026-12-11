@@ -1,12 +1,12 @@
-"""Unified Spark Structured Streaming entrypoint wiring Member B's WBS 2.4.1 -> 2.4.5.
+"""Unified Spark Structured Streaming entrypoint wiring all analytics stages.
 
-Dataflow (matching the WBS architecture diagram):
+Dataflow:
   Kafka (`meter-readings`) or Local File Stream
-    -> [2.4.1] Parse, validate & filter bad readings (valid + invalid audit branch)
-    -> [2.4.2] Sample the stream (hash-by-meter branch)
-    -> [2.4.4] Stream-static broadcast join with meter metadata
-    -> [2.4.3] Watermarked windowed aggregates (per meter & per district)
-    -> [2.4.5] Real-time anomaly detection (rolling z-score + threshold rules)
+    -> Parse, validate & filter bad readings (valid + invalid audit branch)
+    -> Sample the stream (hash-by-meter branch)
+    -> Stream-static broadcast join with meter metadata
+    -> Watermarked windowed aggregates (per meter & per district)
+    -> Real-time anomaly detection (rolling z-score + threshold rules)
     -> Sinks (Parquet / JSON / Console / Elasticsearch)
 """
 
@@ -46,7 +46,7 @@ from src.spark_jobs.windowed_aggregates import (
 
 
 def run_pipeline(config: PipelineConfig, anomaly_mode: str = "rolling", spark=None) -> list:
-    """Build and start all Member B streaming queries; wait until termination."""
+    """Build and start all streaming queries; wait until termination."""
     if anomaly_mode not in ("rolling", "profile"):
         raise ValueError(f"Unsupported anomaly_mode: {anomaly_mode!r}. Use 'rolling' or 'profile'.")
     owns_spark = spark is None
@@ -62,18 +62,18 @@ def run_pipeline(config: PipelineConfig, anomaly_mode: str = "rolling", spark=No
             enforce_future_check=config.enforce_future_check,
         )
 
-        # WBS 2.4.4: Stream-static broadcast join with meter metadata
+        # Stream-static broadcast join with meter metadata
         metadata_df = load_meter_metadata(spark, config.metadata_path)
         enriched_df = enrich_with_metadata(valid_df, metadata_df)
 
-        # WBS 2.4.2: Hash-by-meter sampled stream (parallel branch so anomaly detection keeps 100% coverage)
+        # Hash-by-meter sampled stream (parallel branch so anomaly detection keeps 100% coverage)
         sampled_df = sample_hash_by_meter(
             enriched_df,
             sample_rate=config.sample_rate,
             buckets=config.hash_buckets,
         )
 
-        # WBS 2.4.3: Watermarked windowed consumption aggregates
+        # Watermarked windowed consumption aggregates
         meter_win_df = compute_meter_window_aggregates(
             enriched_df,
             window_duration=config.window_duration,
@@ -87,8 +87,8 @@ def run_pipeline(config: PipelineConfig, anomaly_mode: str = "rolling", spark=No
             watermark_delay=config.watermark_delay,
         )
 
-        # WBS 2.4.5: Anomaly detection (rolling z-score with cold-start profile fallback, or pure profile).
-        # Baselines are scaled to the reading interval (contract C1).
+        # Anomaly detection (rolling z-score with cold-start profile fallback, or pure profile).
+        # Baselines are scaled to the reading interval.
         profile_baseline_df = load_profile_baselines(
             spark, config.profiles_path, interval_seconds=config.interval_seconds
         )
@@ -172,7 +172,7 @@ def run_pipeline(config: PipelineConfig, anomaly_mode: str = "rolling", spark=No
 
 
 def parse_args() -> tuple[PipelineConfig, str]:
-    parser = argparse.ArgumentParser(description="Member B: Smart Meter Spark Structured Streaming Pipeline")
+    parser = argparse.ArgumentParser(description="Smart Meter Spark Structured Streaming Pipeline")
     parser.add_argument("--source", choices=["file", "kafka"], default="file")
     parser.add_argument("--input-dir", default="data/sample")
     parser.add_argument("--kafka-bootstrap", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:19092"))

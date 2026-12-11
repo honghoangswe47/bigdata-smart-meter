@@ -11,7 +11,7 @@ from confluent_kafka.admin import AdminClient
 ES = os.environ.get("ES_URL", "http://localhost:9200")
 KAFKA = os.environ.get("KAFKA_BOOTSTRAP", "localhost:9092")
 TOPIC = os.environ.get("KAFKA_TOPIC", "meter-readings")
-# Interface 2 outputs written by the analytics pipeline (src/common/schemas.py)
+# Outputs written by the analytics pipeline (src/common/schemas.py)
 PIPELINE_INDICES = (
     "meter-readings-enriched",
     "meter-readings-sampled",

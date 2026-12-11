@@ -1,5 +1,5 @@
 # Spark image for master, workers and the test runner.
-# apache/spark + the repo's Python requirements, so executors can run Member B's code
+# apache/spark + the repo's Python requirements, so executors can run the project's analytics code
 # (the repo itself is bind-mounted at /opt/app and put on PYTHONPATH by compose.yaml).
 ARG SPARK_IMAGE_TAG=3.5.9-scala2.12-java17-python3-ubuntu
 FROM apache/spark:${SPARK_IMAGE_TAG}

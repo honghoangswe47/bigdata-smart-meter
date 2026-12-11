@@ -1,4 +1,4 @@
-"""Turn one performance run into one row of perf/results/benchmarks.csv (WBS 2.6.3 -> 2.6.4).
+"""Turn one performance run into one row of perf/results/benchmarks.csv.
 
 Inputs in --run-dir (written by perf/run_scenario.sh):
   progress.jsonl      Spark StreamingQueryProgress events (src/monitoring/progress_listener.py)

@@ -11,12 +11,12 @@ JUnit report: [`docs/test_reports/junit.xml`](test_reports/junit.xml).
 | FT-ID | Stage | Test(s) | Result |
 |---|---|---|---|
 | FT-01 | 2.1.3 Profiles | `TestProfileDerivationAndHarness` (3 tests), `test_profile_baselines_scale_with_interval`, `test_mock_generator_interval_energy_and_labels` | ✅ Pass |
-| FT-02 | 2.4.1 Filter | `TestValidationRules` (3), `test_2_4_1_ingest_parse_and_filter`, `test_c2_kafka_timestamp_column_passthrough` | ✅ Pass |
-| FT-03 | 2.4.2 Sampling | `TestSamplingRules` (3), `test_2_4_2_hash_by_meter_and_reservoir_sampling`, `test_sampling_accuracy_math` | ✅ Pass |
-| FT-04 | 2.4.4 Join | `test_2_4_4_stream_static_enrichment` | ✅ Pass |
-| FT-05 | 2.4.3 Windows + watermark | `test_2_4_3_windowed_aggregates`, **`test_ft05_late_events_dropped_after_watermark_in_streaming`** (a 19:03 reading arriving after the watermark reached 19:06 is not added to the closed [19:00, 19:05) window) | ✅ Pass (test fixed 30/11, see below) |
-| FT-06 | 2.4.5 Anomalies | `TestAnomalyRules` (3), `test_zero_drop_and_capacity_thresholds_scale`, `test_2_4_5_rolling_and_profile_anomaly_detection`, `test_missing_readings_detection`, `test_missing_readings_outage_across_window_boundary`, `test_rolling_detector_rebaselines_after_level_shift`, **`test_ft06_low_false_positive_rate_on_normal_stream`** (bound: < 1 % alerts on 2,100 normal readings, 0 missing-readings alerts) | ✅ Pass |
-| FT-07 | End to end | `test_end_to_end_structured_streaming_file_to_parquet`, `test_ft05_...` (also checks `--outputs` writes only the selected dataset) | ✅ Pass |
+| FT-02 | 2.4.1 Filter | `TestValidationRules` (3), `test_ingest_parse_and_filter`, `test_kafka_timestamp_column_passthrough` | ✅ Pass |
+| FT-03 | 2.4.2 Sampling | `TestSamplingRules` (3), `test_hash_by_meter_and_reservoir_sampling`, `test_sampling_accuracy_math` | ✅ Pass |
+| FT-04 | 2.4.4 Join | `test_stream_static_enrichment` | ✅ Pass |
+| FT-05 | 2.4.3 Windows + watermark | `test_windowed_aggregates`, **`test_late_events_dropped_after_watermark_in_streaming`** (a 19:03 reading arriving after the watermark reached 19:06 is not added to the closed [19:00, 19:05) window) | ✅ Pass (test fixed 30/11, see below) |
+| FT-06 | 2.4.5 Anomalies | `TestAnomalyRules` (3), `test_zero_drop_and_capacity_thresholds_scale`, `test_rolling_and_profile_anomaly_detection`, `test_missing_readings_detection`, `test_missing_readings_outage_across_window_boundary`, `test_rolling_detector_rebaselines_after_level_shift`, **`test_low_false_positive_rate_on_normal_stream`** (bound: < 1 % alerts on 2,100 normal readings, 0 missing-readings alerts) | ✅ Pass |
+| FT-07 | End to end | `test_end_to_end_structured_streaming_file_to_parquet`, `test_...` (also checks `--outputs` writes only the selected dataset) | ✅ Pass |
 | — | 2.3.1/2.3.2 Simulator | `tests/test_simulator.py` (16): payload contract, kWh scaling (C1), fault rates, outages, no natural zeros, late readings keep their timestamp and are sent 5–10 min later, rate control, worker loop | ✅ Pass |
 | — | Config / tools | `test_default_interval_seconds_env_precedence`, `test_window_math_helpers`, `test_parse_outputs`, `test_anomaly_accuracy_matching`, `test_anomaly_accuracy_reads_simulator_labels_and_outages`, `test_median_aggregation_and_chart_generation` | ✅ Pass |
 

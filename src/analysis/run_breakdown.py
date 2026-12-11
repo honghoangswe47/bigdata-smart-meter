@@ -1,4 +1,4 @@
-"""WBS 2.6.4: per-query bottleneck breakdown of the performance runs.
+"""Per-query bottleneck breakdown of the performance runs.
 
 `benchmarks.csv` has one number per run, measured on the `meter-readings-enriched` query. But
 the pipeline runs 7 streaming queries, and each one reads the Kafka topic on its own (finding 5),

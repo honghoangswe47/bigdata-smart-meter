@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the full WBS 2.6.3 campaign: every scenario in perf/scenarios.csv, REPEATS times each.
+# Run the full performance campaign: every scenario in perf/scenarios.csv, REPEATS times each.
 #
 # Usage (from the repo root, on the host):
 #   bash perf/run_campaign.sh                 # 3 repeats, about 2.5 hours

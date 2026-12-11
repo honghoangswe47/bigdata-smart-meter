@@ -1,9 +1,9 @@
-"""WBS 2.6.4: Benchmark results aggregation (median of 3 repeats), bottleneck analysis, and charts.
+"""Benchmark results aggregation (median of 3 repeats), bottleneck analysis, and charts.
 
-Ingests performance CSV output produced by Member A's benchmark runs (WBS 2.6.3):
+Ingests performance CSV output produced by the benchmark runs (perf/):
   scenario,num_meters,partitions,workers,repeat,throughput_msg_s,e2e_latency_ms,consumer_lag,cpu_pct,mem_mb
 Computes robust medians per scenario, detects likely bottlenecks, outputs a Markdown
-results table for the Final Report (WBS 2.7.1), and generates matplotlib figures.
+results table for the report, and generates matplotlib figures.
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ def load_benchmark_csv(csv_path: Path) -> list[dict[str, Any]]:
 def summarize_benchmarks(
     rows: list[dict[str, Any]], worker_cores: int = 2, worker_memory_mb: float = WORKER_BUDGET_MB
 ) -> list[dict[str, Any]]:
-    """Aggregate repeated runs by scenario using median (per WBS risk mitigation).
+    """Aggregate repeated runs by scenario using the median, which is robust to one outlier run.
 
     Flags compare each scenario with its own offered load and resources: `falls_behind` when the
     processed rate is below 95 % of the simulator's rate, `backlog_over_2_triggers` when the median
@@ -211,7 +211,7 @@ def save_charts(summaries: list[dict[str, Any]], output_dir: Path) -> list[Path]
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="WBS 2.6.4: Analyze performance benchmark CSV.")
+    parser = argparse.ArgumentParser(description="Analyze performance benchmark CSV.")
     parser.add_argument("--input-csv", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, default=Path("output/analysis"))
     parser.add_argument("--worker-cores", type=int, default=int(os.getenv("SPARK_WORKER_CORES", "2")))
