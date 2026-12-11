@@ -1,4 +1,4 @@
-"""WBS 2.4.2: Stream sampling (deterministic hash-by-meter & reservoir sampling).
+"""Stream sampling (deterministic hash-by-meter & reservoir sampling).
 
 Two complementary strategies:
 1. Hash-by-meter (`sample_hash_by_meter`): Stateless, streaming-safe, deterministic

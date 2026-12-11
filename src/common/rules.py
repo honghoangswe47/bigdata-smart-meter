@@ -13,7 +13,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Sequence
 
-# --- WBS 2.4.1: Validation bounds (corrupt sensor / schema errors) ---
+# --- Validation bounds (corrupt sensor / schema errors) ---
 MIN_VALID_KWH: float = 0.0
 MAX_VALID_KWH: float = 500.0
 MIN_VALID_VOLTAGE: float = 100.0
@@ -21,17 +21,17 @@ MAX_VALID_VOLTAGE: float = 300.0
 MIN_VALID_YEAR: int = 2020
 MAX_FUTURE_SKEW_SECONDS: int = 300  # 5 minutes clock skew allowance
 
-# --- WBS 2.4.2: Sampling defaults ---
+# --- Sampling defaults ---
 DEFAULT_SAMPLE_RATE: float = 0.10
 DEFAULT_HASH_BUCKETS: int = 1000
 DEFAULT_RESERVOIR_SIZE: int = 500
 
-# --- WBS 2.4.3: Windowing & watermark defaults ---
+# --- Windowing & watermark defaults ---
 DEFAULT_WATERMARK_DELAY: str = "2 minutes"
 DEFAULT_WINDOW_DURATION: str = "5 minutes"
 DEFAULT_SLIDE_DURATION: str = "5 minutes"
 
-# --- WBS 2.4.5: Anomaly detection thresholds ---
+# --- Anomaly detection thresholds ---
 # IEC 60038 standard operating band: 230V +/- 10% (207V - 253V)
 VOLTAGE_LOW_ANOMALY: float = 207.0
 VOLTAGE_HIGH_ANOMALY: float = 253.0
@@ -47,16 +47,16 @@ DEFAULT_MIN_ROLLING_SAMPLES: int = 12
 # short, unusually calm history cannot turn normal noise into an alert.
 ROLLING_STD_FLOOR_FACTOR: float = 0.8
 MIN_STD_EPSILON: float = 1e-4
-# Zero-drop thresholds are stated per hour and scaled by the reading interval (contract C1).
+# Zero-drop thresholds are stated per hour and scaled by the reading interval.
 ZERO_DROP_KWH_THRESHOLD: float = 0.005
 ZERO_DROP_EXPECTED_MIN_KWH: float = 0.25
 CAPACITY_EXCEED_FACTOR: float = 1.25
 
 
-# --- Contract C1: reading interval. `kWh` in a message = energy consumed in the interval. ---
+# --- Reading interval. `kWh` in a message = energy consumed in the interval. ---
 DEFAULT_READING_INTERVAL_SECONDS: float = 3600.0
 
-# --- Missing-readings detection (WBS scope: "missing readings") ---
+# --- Missing-readings detection ---
 # A meter window alerts when reading_count < expected - tolerance, where
 # expected = window length / interval. Tolerance absorbs +-1 boundary jitter on long windows.
 MISSING_TOLERANCE_MIN_EXPECTED: int = 10
@@ -131,7 +131,7 @@ def validate_reading(
     record: dict[str, Any],
     now_utc: datetime | None = None,
 ) -> tuple[bool, str | None]:
-    """Validate a parsed meter reading dict against WBS 2.4.1 rules.
+    """Validate a parsed meter reading dict against the validation rules.
 
     Returns (True, None) if valid, or (False, reason_code) if invalid.
     """

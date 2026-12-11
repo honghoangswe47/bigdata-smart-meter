@@ -1,9 +1,9 @@
-"""WBS 2.4.5: Hybrid real-time anomaly detection (rolling z-score + threshold rules).
+"""Hybrid real-time anomaly detection (rolling z-score + threshold rules).
 
 Supports two execution patterns sharing one alert schema:
 1. `detect_anomalies_rolling_batch`: True per-meter rolling mean/stddev via Spark
    Window (`rowsBetween(-lookback, -1)`) with cold-start fallback to hourly load
-   profiles from WBS 2.1.3. Used in batch tests and inside `foreachBatch` via
+   profiles (src/profiles/). Used in batch tests and inside `foreachBatch` via
    `StatefulRollingAnomalyDetector`.
 2. `detect_anomalies_streaming`: Pure declarative Spark Structured Streaming
    anomaly detector using broadcast hourly profile baselines + voltage/drop/capacity
@@ -12,7 +12,7 @@ Supports two execution patterns sharing one alert schema:
    windows that alert when a meter sent fewer readings than window length / reading
    interval (outages). `detect_missing_readings` is the stateless variant.
 
-Units (contract C1): `kwh` is the energy in one reading interval, so profile baselines
+Units: `kwh` is the energy in one reading interval, so profile baselines
 and the zero-drop thresholds are scaled by interval_seconds / 3600.
 """
 
@@ -51,7 +51,7 @@ def load_profile_baselines(
     profiles_path: str | Path,
     interval_seconds: float = 3600.0,
 ) -> DataFrame:
-    """Load WBS 2.1.3 load_profiles.json as hourly baselines scaled to the reading interval."""
+    """Load load_profiles.json as hourly baselines scaled to the reading interval."""
     data = json.loads(Path(profiles_path).read_text(encoding="utf-8"))
     rows = build_profile_baseline_rows(data, interval_seconds=interval_seconds)
     return spark.createDataFrame(rows, schema=get_profile_baseline_schema())
@@ -494,7 +494,7 @@ def detect_missing_readings(
     window_duration: str = DEFAULT_WINDOW_DURATION,
     watermark_delay: str = DEFAULT_WATERMARK_DELAY,
 ) -> DataFrame:
-    """Streaming-safe missing-readings alerts, stateless version (WBS scope: "missing readings").
+    """Streaming-safe missing-readings alerts, stateless version.
 
     Per meter and tumbling window, expected = window length / interval; a window alerts when
     reading_count < expected - tolerance. Every window that starts with a gap is skipped, so

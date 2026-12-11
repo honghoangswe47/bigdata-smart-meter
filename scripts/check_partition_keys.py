@@ -1,4 +1,4 @@
-"""Check that every meter's readings land in exactly one Kafka partition (WBS 2.3.2).
+"""Check that every meter's readings land in exactly one Kafka partition.
 
 Reads the topic from the beginning (up to --max-messages) and maps key -> partitions.
 

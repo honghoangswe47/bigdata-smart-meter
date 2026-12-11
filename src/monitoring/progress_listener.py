@@ -1,4 +1,4 @@
-"""Write Spark StreamingQueryProgress events to a JSONL file (WBS 2.6.3 throughput and lag).
+"""Write Spark StreamingQueryProgress events to a JSONL file (throughput and lag).
 
 Spark's Kafka source does not commit offsets to a Kafka consumer group, so lag cannot be read
 with kafka-consumer-groups.sh. Instead every progress event records the per-partition

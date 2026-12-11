@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run ONE performance run (WBS 2.6.3) and append one row to perf/results/benchmarks.csv.
+# Run ONE performance run and append one row to perf/results/benchmarks.csv.
 #
 # Usage (from the repo root, on the host):
 #   bash perf/run_scenario.sh S1_baseline 1

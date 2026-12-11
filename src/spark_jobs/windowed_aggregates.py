@@ -1,4 +1,4 @@
-"""WBS 2.4.3: Watermarked windowed consumption aggregates per meter and per district."""
+"""Watermarked windowed consumption aggregates per meter and per district."""
 
 from __future__ import annotations
 

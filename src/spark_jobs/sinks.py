@@ -1,4 +1,4 @@
-"""WBS 2.4.6: sinks from the Spark analytics to storage (Interface 2).
+"""Sinks from the Spark analytics to storage.
 
 Modes:
 - `parquet` / `json`: Spark file sinks, for offline runs and tests.

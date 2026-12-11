@@ -1,4 +1,4 @@
-# Runtime dependencies for Member B (Spark Structured Streaming + analysis + tests)
+# Runtime dependencies (Spark Structured Streaming, analysis, tests)
 # Installed into the stack's Spark image (docker/spark/Dockerfile, Python 3.10), where pyspark is pre-installed.
 # Bounds also work on host Python 3.8+ for the pure-Python tests.
 numpy>=1.24.0

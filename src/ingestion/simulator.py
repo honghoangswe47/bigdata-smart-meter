@@ -1,7 +1,7 @@
-"""WBS 2.3.1 + 2.3.2: smart-meter simulator and Kafka producer.
+"""Smart-meter simulator and Kafka producer.
 
 Every meter in the metadata CSV sends one reading per interval to the Kafka topic
-`meter-readings`, keyed by meter_id (docs/interface_contract.md, Interface 1).
+`meter-readings`, keyed by meter_id.
 
 Decisions it implements:
 - C1: `kWh` is the energy used in the interval. The value is drawn from the meter's
@@ -423,7 +423,7 @@ def _worker_entry(meters, profiles, cfg, worker_id, sent_counter, stop_event, re
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Smart-meter simulator -> Kafka (WBS 2.3.1/2.3.2)")
+    p = argparse.ArgumentParser(description="Smart-meter simulator -> Kafka")
     p.add_argument("--num-meters", type=int, default=1000)
     p.add_argument("--metadata", type=Path, default=Path("data/metadata/meters_metadata.csv"))
     p.add_argument("--profiles", type=Path, default=Path("data/profiles/load_profiles.json"))

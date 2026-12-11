@@ -4,7 +4,7 @@
 # Usage (from your laptop):
 #   docker compose exec spark-master bash scripts/run_pipeline.sh                     # ES + Parquet, rolling anomalies
 #   docker compose exec spark-master bash scripts/run_pipeline.sh --sink elasticsearch   # extra args override defaults
-# Stop with Ctrl+C. Outputs: ES indices listed in docs/interface_contract.md (Interface 2).
+# Stop with Ctrl+C. Outputs: the ES indices listed in src/common/schemas.py.
 set -euo pipefail
 cd /opt/app
 

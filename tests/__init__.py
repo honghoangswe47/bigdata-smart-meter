@@ -1,1 +1,1 @@
-"""Functional and unit tests for Member B stream analytics."""
+"""Functional and unit tests for the stream analytics."""

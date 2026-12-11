@@ -1,4 +1,4 @@
-"""Sample Kafka consumer lag of the Spark pipeline every few seconds (WBS 2.6.3).
+"""Sample Kafka consumer lag of the Spark pipeline every few seconds.
 
 Spark's Kafka source keeps offsets in its checkpoint, not in a Kafka consumer group, so
 `kafka-consumer-groups.sh` shows nothing. Lag here = topic log-end offset − the offset the

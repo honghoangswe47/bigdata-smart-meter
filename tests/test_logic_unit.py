@@ -1,4 +1,4 @@
-"""Pure-Python unit tests verifying Member B's rules, profile derivation, mock harness,
+"""Pure-Python unit tests verifying the validation and anomaly rules, profile derivation, mock harness,
 and benchmark analysis. Runs directly on any Python 3.10+ environment without Docker/JVM.
 """
 
@@ -252,7 +252,7 @@ class TestBenchmarkAnalysis(unittest.TestCase):
 
 
 class TestRunBreakdown(unittest.TestCase):
-    """WBS 2.6.4: per-query breakdown from a run folder (progress, lag, docker stats)."""
+    """Per-query breakdown from a run folder (progress, lag, docker stats)."""
 
     def test_slow_query_shows_growing_lag(self) -> None:
         import json
@@ -298,8 +298,8 @@ class TestRunBreakdown(unittest.TestCase):
             self.assertIn("| `slow` |", render_markdown(summary))
 
 
-class TestIntervalScalingC1(unittest.TestCase):
-    """Contract C1: kWh is energy per reading interval; baselines and thresholds scale with it."""
+class TestIntervalScaling(unittest.TestCase):
+    """kWh is energy per reading interval; baselines and thresholds scale with it."""
 
     def test_profile_baselines_scale_with_interval(self) -> None:
         profiles = build_default_profiles()

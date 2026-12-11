@@ -1,5 +1,5 @@
 # Smart-meter streaming stack: Simulator -> Kafka -> Spark Structured Streaming -> Elasticsearch (+ Parquet) -> Kibana
-# One stack for the whole project (Member A platform + Member B analytics).
+# One stack for the whole project (platform + stream analytics).
 # Runs the same on macOS (Apple Silicon, arm64) and Windows (Docker Desktop + WSL 2, amd64).
 #
 # Elasticsearch mode is chosen by ONE line in .env:
@@ -85,7 +85,7 @@ services:
       start_period: 20s
     restart: unless-stopped
 
-  # One-shot: create the project topic (Interface 1) with KAFKA_PARTITIONS partitions, then exit.
+  # One-shot: create the project topic with KAFKA_PARTITIONS partitions, then exit.
   kafka-init:
     image: apache/kafka:${KAFKA_VERSION}
     depends_on:
@@ -124,7 +124,7 @@ services:
       SPARK_WORKER_CORES: ${SPARK_WORKER_CORES}
       SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY}
 
-  # Test runner: unit + PySpark functional tests in local mode (WBS 2.6.2).
+  # Test runner: unit + PySpark functional tests in local mode.
   #   docker compose run --rm spark-test
   spark-test:
     <<: *spark-common

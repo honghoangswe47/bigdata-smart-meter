@@ -1,4 +1,4 @@
-"""WBS 2.4.1: Spark Structured Streaming ingestion, JSON parsing, validation, and filtering."""
+"""Spark Structured Streaming ingestion, JSON parsing, validation, and filtering."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def read_raw_stream(spark: SparkSession, config: PipelineConfig) -> DataFrame:
             F.col("value").cast("string").alias("raw_value"),
             F.col("partition").alias("source_partition"),
             F.col("offset").alias("source_offset"),
-            # Contract C2: producer send time (Kafka CreateTime), used for end-to-end latency
+            # Producer send time (Kafka CreateTime), used for end-to-end latency
             F.col("timestamp").alias("kafka_timestamp"),
             F.current_timestamp().alias("ingested_at"),
         )

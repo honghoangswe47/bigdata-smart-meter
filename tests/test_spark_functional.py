@@ -1,6 +1,6 @@
-"""WBS 2.6.2: PySpark Structured Streaming & DataFrame functional test suite.
+"""PySpark Structured Streaming & DataFrame functional test suite.
 
-Covers every Member B pipeline stage (2.4.1 -> 2.4.5) plus an end-to-end
+Covers every pipeline stage (validation to anomaly detection) plus an end-to-end
 Structured Streaming micro-batch file -> Parquet integration test.
 Run inside Docker:
   docker compose -f docker/docker-compose.member-b.yml run --rm spark-dev pytest -v
@@ -39,7 +39,7 @@ class TestSparkFunctional(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.spark.stop()
 
-    def test_2_4_1_ingest_parse_and_filter(self) -> None:
+    def test_ingest_parse_and_filter(self) -> None:
         from src.spark_jobs.ingest_filter import parse_and_validate
 
         raw_lines = [
@@ -70,7 +70,7 @@ class TestSparkFunctional(unittest.TestCase):
             ],
         )
 
-    def test_2_4_2_hash_by_meter_and_reservoir_sampling(self) -> None:
+    def test_hash_by_meter_and_reservoir_sampling(self) -> None:
         from src.spark_jobs.sampling import sample_hash_by_meter, sample_reservoir_batch
 
         rows = [
@@ -92,7 +92,7 @@ class TestSparkFunctional(unittest.TestCase):
         res = sample_reservoir_batch(df, k=40, seed=42)
         self.assertEqual(res.count(), 40)
 
-    def test_2_4_4_stream_static_enrichment(self) -> None:
+    def test_stream_static_enrichment(self) -> None:
         from src.common.schemas import get_metadata_schema
         from src.spark_jobs.enrichment import enrich_with_metadata
 
@@ -117,7 +117,7 @@ class TestSparkFunctional(unittest.TestCase):
         self.assertEqual(enriched["MTR-99999"]["customer_type"], "unknown")
         self.assertEqual(enriched["MTR-99999"]["district"], "D6")
 
-    def test_2_4_3_windowed_aggregates(self) -> None:
+    def test_windowed_aggregates(self) -> None:
         from src.spark_jobs.windowed_aggregates import (
             compute_district_window_aggregates,
             compute_meter_window_aggregates,
@@ -150,7 +150,7 @@ class TestSparkFunctional(unittest.TestCase):
         self.assertEqual(d_agg[("D1", 0)]["reading_count"], 3)
         self.assertAlmostEqual(d_agg[("D2", 5)]["total_kwh"], 5.0)
 
-    def test_2_4_5_rolling_and_profile_anomaly_detection(self) -> None:
+    def test_rolling_and_profile_anomaly_detection(self) -> None:
         from src.common.schemas import build_profile_baseline_rows, get_profile_baseline_schema
         from src.profiles.derive_profiles import build_default_profiles
         from src.spark_jobs.anomaly_detection import (
@@ -354,7 +354,7 @@ class TestSparkFunctional(unittest.TestCase):
 
     # ---- C2: kafka_timestamp -------------------------------------------------------------
 
-    def test_c2_kafka_timestamp_column_passthrough(self) -> None:
+    def test_kafka_timestamp_column_passthrough(self) -> None:
         from src.spark_jobs.ingest_filter import parse_and_validate
 
         sent = datetime(2026, 11, 20, 19, 0, 1)
@@ -375,9 +375,9 @@ class TestSparkFunctional(unittest.TestCase):
         self.assertIsNone(valid_nokafka.collect()[0]["kafka_timestamp"])
         self.assertEqual(dict(valid_nokafka.dtypes)["kafka_timestamp"], "timestamp")
 
-    # ---- FT-05: late events beyond the watermark -------------------------------------------
+    # ---- Late events beyond the watermark ---------------------------------------------------
 
-    def test_ft05_late_events_dropped_after_watermark_in_streaming(self) -> None:
+    def test_late_events_dropped_after_watermark_in_streaming(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             batches = [
                 [self._reading("MTR-00001", "2026-11-20T19:00:00Z", 1.0), self._reading("MTR-00001", "2026-11-20T19:02:00Z", 2.0)],
@@ -402,9 +402,9 @@ class TestSparkFunctional(unittest.TestCase):
             # --outputs: only the selected dataset was written
             self.assertEqual(sorted(p.name for p in out.iterdir()), ["meter-window-aggregates"])
 
-    # ---- FT-06: false positives on a normal-only stream ----------------------------------
+    # ---- False positives on a normal-only stream ------------------------------------------
 
-    def test_ft06_low_false_positive_rate_on_normal_stream(self) -> None:
+    def test_low_false_positive_rate_on_normal_stream(self) -> None:
         import random
 
         from src.harness.mock_stream_generator import generate_batch_lines, load_meters
@@ -437,12 +437,12 @@ class TestSparkFunctional(unittest.TestCase):
                 if missing_dir.exists() and any(missing_dir.glob("*.parquet"))
                 else 0
             )
-            # Stated bound (docs/test_plan.md FT-06): < 1 % of normal readings raise any alert,
+            # Required bound: < 1 % of normal readings raise any alert,
             # and a complete stream raises no missing-readings alert.
             self.assertLess(len(alerts) / readings, 0.01, f"{len(alerts)} alerts on {readings} normal readings")
             self.assertEqual(missing, 0)
 
-    # ---- Missing readings (WBS scope) --------------------------------------------------------
+    # ---- Missing readings --------------------------------------------------------------------
 
     def test_missing_readings_detection(self) -> None:
         from src.spark_jobs.anomaly_detection import detect_missing_readings

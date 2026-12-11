@@ -1,4 +1,4 @@
-"""WBS 2.4.4: Stream-static join integrating meter readings with static metadata."""
+"""Stream-static join integrating meter readings with static metadata."""
 
 from __future__ import annotations
 
